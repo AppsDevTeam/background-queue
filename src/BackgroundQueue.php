@@ -1931,9 +1931,34 @@ class BackgroundQueue
 	 */
 	private function cloneAndPublish(BackgroundJob $entity): void
 	{
-		if (!$this->getUnfinishedJobIdentifiers([$entity->getIdentifier()])) {
+		if (!$this->hasOtherUnfinishedJob($entity)) {
 			$this->publish($entity->getCallbackName(), $entity->getParameters(), $entity->getSerialGroup(), $entity->getIdentifier(), $entity->getMode(), $this->config['waitingJobExpiration'], $entity->getPriority());
 		}
+	}
+
+	/**
+	 * Existuje jiný nedokončený job se stejným identifikátorem? Sám job se nepočítá: po WaitingException
+	 * se klon publikuje ještě v době, kdy je job v DB ve stavu PROCESSING, takže by kontrola našla jeho
+	 * samotného a klon by nevznikl - job by skončil jako FINISHED, aniž by proběhl.
+	 *
+	 * @throws \Doctrine\DBAL\Exception
+	 */
+	private function hasOtherUnfinishedJob(BackgroundJob $entity): bool
+	{
+		if ($entity->getIdentifier() === null) {
+			return false;
+		}
+
+		$qb = $this->createQueryBuilder()
+			->select('id')
+			->andWhere('identifier = :identifier')
+			->setParameter('identifier', $entity->getIdentifier())
+			->andWhere('state NOT IN (:state)')
+			->setParameter('state', BackgroundJob::TERMINAL_STATES)
+			->andWhere('id != :id')
+			->setParameter('id', $entity->getId());
+
+		return (bool) $this->fetchAll($qb, 1, false);
 	}
 
 	public function getQueue(?string $queue): string

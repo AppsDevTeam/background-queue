@@ -239,6 +239,67 @@ class BackgroundQueueTest extends Unit
 		$this->tester->assertEquals($expectedState, $backgroundJobs[0]->getState());
 	}
 
+	public function waitingExceptionCloneProvider(): array
+	{
+		return [
+			'without identifier' => [
+				'identifier' => null,
+			],
+			// Klon se publikuje, když je job ještě PROCESSING - kontrola duplicity nesmí najít job samotný
+			'with identifier' => [
+				'identifier' => 'waiting-clone',
+			],
+		];
+	}
+
+	/**
+	 * Job, který vyhodí WaitingException, se uzavře jako FINISHED a místo něj vznikne klon ve stavu READY.
+	 *
+	 * @dataProvider waitingExceptionCloneProvider
+	 * @throws SchemaException
+	 * @throws \Doctrine\DBAL\Exception
+	 * @throws Exception
+	 */
+	public function testWaitingExceptionPublishesClone(?string $identifier)
+	{
+		$backgroundQueue = self::getBackgroundQueue();
+		$backgroundQueue->publish('processWithWaitingException', null, null, $identifier);
+
+		/** @var BackgroundJob[] $backgroundJobs */
+		$backgroundJobs = self::fetchAllJobs($backgroundQueue);
+		$backgroundQueue->processJob($backgroundJobs[0]->getId());
+		$backgroundJobs = self::fetchAllJobs($backgroundQueue);
+
+		$this->tester->assertCount(2, $backgroundJobs, 'klon');
+		$this->tester->assertEquals(BackgroundJob::STATE_FINISHED, $backgroundJobs[0]->getState());
+		$this->tester->assertEquals(BackgroundJob::STATE_READY, $backgroundJobs[1]->getState());
+		$this->tester->assertEquals($identifier, $backgroundJobs[1]->getIdentifier());
+		$this->tester->assertEquals(1000, $backgroundJobs[1]->getPostponedBy());
+	}
+
+	/**
+	 * Jiný nedokončený job se stejným identifikátorem klon dál blokuje (klon by byl duplicita).
+	 *
+	 * @throws SchemaException
+	 * @throws \Doctrine\DBAL\Exception
+	 * @throws Exception
+	 */
+	public function testWaitingExceptionCloneSkippedWhenOtherUnfinishedJobExists()
+	{
+		$backgroundQueue = self::getBackgroundQueue();
+		$backgroundQueue->publish('processWithWaitingException', null, null, 'waiting-clone');
+		$backgroundQueue->publish('process', null, null, 'waiting-clone');
+
+		/** @var BackgroundJob[] $backgroundJobs */
+		$backgroundJobs = self::fetchAllJobs($backgroundQueue);
+		$backgroundQueue->processJob($backgroundJobs[0]->getId());
+		$backgroundJobs = self::fetchAllJobs($backgroundQueue);
+
+		$this->tester->assertCount(2, $backgroundJobs);
+		$this->tester->assertEquals(BackgroundJob::STATE_FINISHED, $backgroundJobs[0]->getState());
+		$this->tester->assertEquals(BackgroundJob::STATE_READY, $backgroundJobs[1]->getState());
+	}
+
 	public function checkUnfinishedJobsProvider(): array
 	{
 		return [

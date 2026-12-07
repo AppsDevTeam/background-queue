@@ -200,6 +200,13 @@ final class BackgroundJob
 		return $this;
 	}
 
+	public function clearParameters(): self
+	{
+		$this->parameters = null;
+		$this->parametersJson = null;
+		return $this;
+	}
+
 	public function getState(): int
 	{
 		return $this->state;

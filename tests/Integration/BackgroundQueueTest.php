@@ -1606,6 +1606,273 @@ class BackgroundQueueTest extends Unit
 		$this->tester->assertEquals(BackgroundJob::STATE_REDUNDANT, self::fetchJob($backgroundQueue, $narrow->getId())->getState(), 'užší job pohlcen');
 	}
 
+	public function clearParametersOnFinishProvider(): array
+	{
+		return [
+			'default keeps parameters' => [
+				'extraConfig' => [],
+				'callbackConfig' => [],
+				'expectParametersKept' => true,
+			],
+			'global option' => [
+				'extraConfig' => ['clearParametersOnFinish' => true],
+				'callbackConfig' => [],
+				'expectParametersKept' => false,
+			],
+			'callback option' => [
+				'extraConfig' => [],
+				'callbackConfig' => ['clearParametersOnFinish' => true],
+				'expectParametersKept' => false,
+			],
+			'callback overrides global' => [
+				'extraConfig' => ['clearParametersOnFinish' => true],
+				'callbackConfig' => ['clearParametersOnFinish' => false],
+				'expectParametersKept' => true,
+			],
+		];
+	}
+
+	/**
+	 * Po úspěšném dokončení se parametry (JSON i serializované) z řádku vymažou, je-li to zapnuté
+	 * globálně nebo u callbacku; volba u callbacku má přednost.
+	 *
+	 * @dataProvider clearParametersOnFinishProvider
+	 * @throws Exception
+	 */
+	public function testClearParametersOnFinish(array $extraConfig, array $callbackConfig, bool $expectParametersKept)
+	{
+		$backgroundQueue = self::getBackgroundQueue(
+			extraConfig: $extraConfig + ['allowedParameterClasses' => [ParameterObject::class]],
+			extraCallbacks: [
+				'processRecording' => ['callback' => [new Mailer(), 'processRecording']] + $callbackConfig,
+				'process' => ['callback' => [new Mailer(), 'process']] + $callbackConfig,
+			]
+		);
+
+		$backgroundQueue->publish('processRecording', ['json-secret']);
+		$backgroundQueue->publish('process', [new ParameterObject('serialized-secret')]);
+		foreach (self::fetchAllJobs($backgroundQueue) as $job) {
+			$backgroundQueue->processJob($job->getId());
+		}
+
+		$rows = self::fetchRawJobRows();
+		$this->tester->assertCount(2, $rows);
+		foreach ($rows as $row) {
+			$this->tester->assertEquals(BackgroundJob::STATE_FINISHED, $row['state']);
+			if ($expectParametersKept) {
+				$this->tester->assertTrue($row['parameters'] !== null || $row['parameters_json'] !== null, 'parametry zůstaly');
+			} else {
+				$this->tester->assertNull($row['parameters'], 'serializované parametry vymazány');
+				$this->tester->assertNull($row['parameters_json'], 'JSON parametry vymazány');
+			}
+		}
+	}
+
+	/**
+	 * Selhaným jobům parametry zůstávají - bez nich by nešlo dohledat, s čím callback selhal, a opakovaný
+	 * pokus by běžel naprázdno.
+	 *
+	 * @throws Exception
+	 */
+	public function testClearParametersOnFinishKeepsFailedJobs()
+	{
+		$backgroundQueue = self::getBackgroundQueue(extraConfig: ['clearParametersOnFinish' => true]);
+
+		$backgroundQueue->publish('processWithTemporaryError', ['secret']);
+		$backgroundQueue->publish('processWithPermanentError', ['secret']);
+		foreach (self::fetchAllJobs($backgroundQueue) as $job) {
+			$backgroundQueue->processJob($job->getId());
+		}
+
+		[$temporary, $permanent] = self::fetchAllJobs($backgroundQueue);
+		$this->tester->assertEquals(BackgroundJob::STATE_TEMPORARILY_FAILED, $temporary->getState());
+		$this->tester->assertEquals(['secret'], $temporary->getParameters());
+		$this->tester->assertEquals(BackgroundJob::STATE_PERMANENTLY_FAILED, $permanent->getState());
+		$this->tester->assertEquals(['secret'], $permanent->getParameters());
+	}
+
+	/**
+	 * Joby, které po sobě nechávají pokračovatele (RECURRING, WaitingException), mu parametry předají -
+	 * vymazat se smí až z uzavřeného původního řádku.
+	 *
+	 * @throws Exception
+	 */
+	public function testClearParametersOnFinishKeepsParametersOfClone()
+	{
+		$backgroundQueue = self::getBackgroundQueue(extraConfig: ['clearParametersOnFinish' => true]);
+
+		$backgroundQueue->publish('processRecording', ['recurring'], null, 'recurring-clear', ModeEnum::RECURRING);
+		$backgroundQueue->processJob(self::fetchAllJobs($backgroundQueue)[0]->getId());
+
+		$jobs = self::fetchAllJobs($backgroundQueue);
+		$this->tester->assertCount(1, $jobs, 'dokončený RECURRING běh se smazal');
+		$this->tester->assertEquals(BackgroundJob::STATE_READY, $jobs[0]->getState());
+		$this->tester->assertEquals(['recurring'], $jobs[0]->getParameters(), 'klon má parametry');
+
+		$backgroundQueue->publish('processWithWaitingException', ['waiting']);
+		$waiting = self::fetchAllJobs($backgroundQueue)[1];
+		$backgroundQueue->processJob($waiting->getId());
+
+		[, $original, $clone] = self::fetchAllJobs($backgroundQueue);
+		$this->tester->assertEquals(BackgroundJob::STATE_FINISHED, $original->getState());
+		$this->tester->assertEquals([], $original->getParameters(), 'uzavřený původní job parametry nemá');
+		$this->tester->assertEquals(BackgroundJob::STATE_READY, $clone->getState());
+		$this->tester->assertEquals(['waiting'], $clone->getParameters(), 'klon je má');
+	}
+
+	/**
+	 * REDUNDANT je také "vyřízeno v pořádku" - parametry se mažou duplicitě UNIQUE jobu i jobům pohlceným
+	 * coalescingem, ale jen u callbacků, které to mají zapnuté.
+	 *
+	 * @throws Exception
+	 */
+	public function testClearParametersOnFinishForRedundantJobs()
+	{
+		$backgroundQueue = self::getBackgroundQueue(extraCallbacks: [
+			'processRecording' => ['callback' => [new Mailer(), 'processRecording'], 'clearParametersOnFinish' => true],
+		]);
+
+		$backgroundQueue->publish('processRecording', ['first'], null, 'unique-clear', ModeEnum::UNIQUE);
+		$backgroundQueue->publish('processRecording', ['duplicate'], null, 'unique-clear', ModeEnum::UNIQUE);
+		$backgroundQueue->publish('processRecording', ['wide'], 'group-clear', null, ModeEnum::NORMAL, null, null, 100);
+		$backgroundQueue->publish('processRecording', ['narrow'], 'group-clear', null, ModeEnum::NORMAL, null, null, 150);
+		$backgroundQueue->publish('process', ['other-callback'], 'group-clear', null, ModeEnum::NORMAL, null, null, 200);
+		[$first, $duplicate, $wide, $narrow, $otherCallback] = self::fetchAllJobs($backgroundQueue);
+
+		$backgroundQueue->processJob($duplicate->getId());
+		$backgroundQueue->processJob($wide->getId());
+
+		$duplicate = self::fetchJob($backgroundQueue, $duplicate->getId());
+		$this->tester->assertEquals(BackgroundJob::STATE_REDUNDANT, $duplicate->getState());
+		$this->tester->assertEquals([], $duplicate->getParameters(), 'duplicita UNIQUE jobu');
+
+		$narrow = self::fetchJob($backgroundQueue, $narrow->getId());
+		$this->tester->assertEquals(BackgroundJob::STATE_REDUNDANT, $narrow->getState());
+		$this->tester->assertEquals([], $narrow->getParameters(), 'pohlcený job');
+
+		$otherCallback = self::fetchJob($backgroundQueue, $otherCallback->getId());
+		$this->tester->assertEquals(BackgroundJob::STATE_REDUNDANT, $otherCallback->getState());
+		$this->tester->assertEquals(['other-callback'], $otherCallback->getParameters(), 'callback bez volby si parametry nechává');
+
+		$this->tester->assertEquals(['first'], self::fetchJob($backgroundQueue, $first->getId())->getParameters(), 'nezpracovaný job netknutý');
+	}
+
+	/**
+	 * Retence: process() maže FINISHED a REDUNDANT joby vyřízené před více než finishedJobRetention
+	 * sekundami (stáří od finished_at, u starých řádků bez něj od created_at). Selhané a čekající joby
+	 * nechává být. Bez nastavené retence (default) nemaže nic.
+	 *
+	 * @throws Exception
+	 */
+	public function testProcessPurgesFinishedJobsAfterRetention()
+	{
+		$table = $_ENV['PROJECT_DB_TABLENAME'];
+		$withoutRetention = self::getBackgroundQueue(true);
+
+		foreach (['finishedOld', 'finishedFresh', 'redundantOld', 'legacyNoFinishedAt', 'permanentlyFailedOld', 'temporarilyFailedOld'] as $_mark) {
+			$withoutRetention->publish('processRecording', [$_mark]);
+		}
+		[$finishedOld, $finishedFresh, $redundantOld, $legacy, $permanentlyFailed, $temporarilyFailed] = self::fetchAllJobs($withoutRetention);
+
+		$twoHoursAgo = (new DateTimeImmutable())->modify('-2 hours')->format('Y-m-d H:i:s');
+		$now = (new DateTimeImmutable())->format('Y-m-d H:i:s');
+
+		self::rawConnection()->update($table, ['state' => BackgroundJob::STATE_FINISHED, 'finished_at' => $twoHoursAgo], ['id' => $finishedOld->getId()]);
+		self::rawConnection()->update($table, ['state' => BackgroundJob::STATE_FINISHED, 'finished_at' => $now, 'created_at' => $twoHoursAgo], ['id' => $finishedFresh->getId()]);
+		self::rawConnection()->update($table, ['state' => BackgroundJob::STATE_REDUNDANT, 'finished_at' => $twoHoursAgo], ['id' => $redundantOld->getId()]);
+		self::rawConnection()->update($table, ['state' => BackgroundJob::STATE_FINISHED, 'finished_at' => null, 'created_at' => $twoHoursAgo], ['id' => $legacy->getId()]);
+		self::rawConnection()->update($table, ['state' => BackgroundJob::STATE_PERMANENTLY_FAILED, 'created_at' => $twoHoursAgo], ['id' => $permanentlyFailed->getId()]);
+		self::rawConnection()->update($table, ['state' => BackgroundJob::STATE_TEMPORARILY_FAILED, 'created_at' => $twoHoursAgo], ['id' => $temporarilyFailed->getId()]);
+
+		$withoutRetention->process();
+		$this->tester->assertCount(6, self::fetchAllJobs($withoutRetention), 'bez retence se nic nemaže');
+
+		$withRetention = self::getBackgroundQueue(true, extraConfig: ['finishedJobRetention' => 3600]);
+		$withRetention->process();
+
+		$remainingIds = array_map(fn(BackgroundJob $job) => $job->getId(), self::fetchAllJobs($withRetention));
+		sort($remainingIds);
+		$this->tester->assertEquals(
+			[$finishedFresh->getId(), $permanentlyFailed->getId(), $temporarilyFailed->getId()],
+			$remainingIds,
+			'zůstal čerstvě vyřízený a selhané joby'
+		);
+	}
+
+	/**
+	 * Jeden běh process() smaže nejvýš PURGE_MAX_BATCHES_PER_RUN dávek, zbytek doberou další běhy;
+	 * clear-finished maže po dávkách, dokud nějaké zbývají.
+	 *
+	 * @throws Exception
+	 */
+	public function testFinishedJobsArePurgedInBatches()
+	{
+		$backgroundQueue = self::getBackgroundQueue(true, extraConfig: ['finishedJobRetention' => 3600]);
+		$perRun = (new \ReflectionClassConstant(BackgroundQueue::class, 'PURGE_BATCH_SIZE'))->getValue()
+			* (new \ReflectionClassConstant(BackgroundQueue::class, 'PURGE_MAX_BATCHES_PER_RUN'))->getValue();
+
+		self::insertFinishedJobs($perRun + 500, (new DateTimeImmutable())->modify('-2 hours'));
+
+		$backgroundQueue->process();
+		$this->tester->assertEquals(500, self::countJobs(), 'první běh smazal jen svůj limit');
+
+		$backgroundQueue->process();
+		$this->tester->assertEquals(0, self::countJobs(), 'zbytek smazal další běh');
+
+		self::insertFinishedJobs(2500, new DateTimeImmutable());
+		$backgroundQueue->clearFinishedJobs();
+		$this->tester->assertEquals(0, self::countJobs(), 'clear-finished smaže všechny dávky');
+	}
+
+	/**
+	 * Index na state se nahradil složeným (state, finished_at); update-schema existující tabulku převede.
+	 *
+	 * @throws Exception
+	 */
+	public function testUpdateSchemaReplacesStateIndex()
+	{
+		$backgroundQueue = self::getBackgroundQueue();
+		$table = $_ENV['PROJECT_DB_TABLENAME'];
+		$connection = self::rawConnection();
+
+		foreach ($connection->createSchemaManager()->listTableIndexes($table) as $index) {
+			if ($index->getColumns() === ['state', 'finished_at']) {
+				$connection->executeStatement('DROP INDEX ' . $index->getName() . ' ON ' . $table);
+			}
+		}
+		$connection->executeStatement('CREATE INDEX IDX_legacy_state ON ' . $table . ' (state)');
+
+		$backgroundQueue->updateSchema();
+
+		$indexColumns = array_map(fn($index) => $index->getColumns(), array_values($connection->createSchemaManager()->listTableIndexes($table)));
+		$this->tester->assertContains(['state', 'finished_at'], $indexColumns);
+		$this->tester->assertNotContains(['state'], $indexColumns);
+	}
+
+	private static function insertFinishedJobs(int $count, DateTimeImmutable $finishedAt): void
+	{
+		$connection = self::rawConnection();
+		$connection->executeStatement('SET SESSION cte_max_recursion_depth = ' . ($count + 1));
+		$connection->executeStatement(
+			'INSERT INTO ' . $_ENV['PROJECT_DB_TABLENAME'] . ' (queue, callback_name, state, created_at, finished_at, updated_at)
+			WITH RECURSIVE seq (n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM seq WHERE n < ?)
+			SELECT ?, ?, ?, ?, ?, ? FROM seq',
+			[$count, 'general', 'process', BackgroundJob::STATE_FINISHED, $finishedAt->format('Y-m-d H:i:s'), $finishedAt->format('Y-m-d H:i:s'), $finishedAt->format('Y-m-d H:i:s')]
+		);
+	}
+
+	private static function countJobs(): int
+	{
+		return (int) self::rawConnection()->fetchOne('SELECT COUNT(*) FROM ' . $_ENV['PROJECT_DB_TABLENAME']);
+	}
+
+	private static function fetchRawJobRows(): array
+	{
+		return self::rawConnection()->fetchAllAssociative(
+			'SELECT id, state, parameters, parameters_json FROM ' . $_ENV['PROJECT_DB_TABLENAME'] . ' ORDER BY id'
+		);
+	}
+
 	private static function finishedCount(string $serialGroup): int
 	{
 		return (int) self::rawConnection()->fetchOne(
@@ -1643,7 +1910,7 @@ class BackgroundQueueTest extends Unit
 	/**
 	 * @throws \Doctrine\DBAL\Exception
 	 */
-	private static function getBackgroundQueue(bool $producer = false, bool $waitingQueue = false, bool $logger = false, array $priorities = [1], array $extraConfig = [], bool $appConnection = false): BackgroundQueue
+	private static function getBackgroundQueue(bool $producer = false, bool $waitingQueue = false, bool $logger = false, array $priorities = [1], array $extraConfig = [], bool $appConnection = false, array $extraCallbacks = []): BackgroundQueue
 	{
 		// Jako v hostitelské aplikaci: fronta dostane aplikační spojení a na tom je nainstalovaný
 		// middleware, který zase potřebuje frontu. Kvůli tomu kruhu se konstruktor volá až dodatečně.
@@ -1656,7 +1923,7 @@ class BackgroundQueueTest extends Unit
 			: DriverManager::getConnection(BackgroundQueue::parseDsn(self::getDsn()));
 
 		$bq->__construct($extraConfig + [
-			'callbacks' => [
+			'callbacks' => $extraCallbacks + [
 				'process' => [new Mailer(), 'process'],
 				'processWithTemporaryError' => [new Mailer(), 'processWithTemporaryError'],
 				'processWithPermanentError' => [new Mailer(), 'processWithPermanentError'],

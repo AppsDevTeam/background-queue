@@ -363,9 +363,12 @@ jednotlivého callbacku, kde přebíjí globální hodnotu:
 **`finishedJobRetention`** - počet sekund od vyřízení (`finished_at`, u starých řádků bez něj `created_at`),
 po kterém `background-queue:process` smaže joby ve stavech `FINISHED` a `REDUNDANT`. `TEMPORARILY_FAILED`,
 `PERMANENTLY_FAILED`, `PROCESSING` ani čekající joby nemaže nikdy. Maže se na konci každého běhu `process`,
-po dávkách 1000 řádků podle primárního klíče a nejvýš 10 dávek za běh (první úklid velké tabulky tak
-rozloží do více běhů a nezdrží cron); výběr jde po indexu `(state, finished_at)`. Chyba úklidu se jen
-zaloguje (`warning`), zpracování jobů neovlivní. Je to alternativa k cronu `background-queue:clear-finished`.
+po dávkách 1000 řádků podle primárního klíče a nejvýš 10 dávek za běh, takže jeden běh smaže nejvýš
+10 000 řádků, aby úklid nezdržel cron. Strop platí trvale, nejen pro první úklid velké tabulky: ten se
+rozloží do více běhů, ale stejně tak úklid nestihne frontu, která mezi dvěma běhy `process` vyřídí víc než
+10 000 jobů - tabulka pak dál roste. Takovou frontu uklízejte cronem `background-queue:clear-finished`
+(bez stropu) nebo pouštějte `process` častěji. Výběr jde po indexu `(state, finished_at)`. Chyba úklidu se
+jen zaloguje (`warning`), zpracování jobů neovlivní. Je to alternativa k cronu `background-queue:clear-finished`.
 
 Obě volby jsou ve výchozím stavu vypnuté, takže se po aktualizaci nic nemaže samo. Důvody:
 

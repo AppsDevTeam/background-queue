@@ -83,7 +83,7 @@ Pozn. k pojmu „nedokončeno": `getPreviousUnfinishedJobId()` bere jako blokuj�
 
 ### parameters: serialize vs JSON
 
-`BackgroundJob` ukládá parametry do **jednoho ze dvou sloupců**: `parameters_json` (když platí `isJsonable()` - pouze skaláry/pole/`DateTimeInterface`) nebo `parameters` (BLOB, PHP `serialize()`, podporuje libovolné objekty a binární data). `getParameters()` čte ten, který je nastaven; JSON cesta rehydratuje `DateTime` přes `ADT\Utils\Utils::getDateTimeFromArray`.
+`BackgroundJob` ukládá parametry do **jednoho ze dvou sloupců**: `parameters_json` (když platí `isJsonable()` - pouze skaláry/pole/`DateTimeInterface`) nebo `parameters` (BLOB, PHP `serialize()`, podporuje libovolné objekty a binární data). `getParameters()` čte ten, který je nastaven; JSON cesta rehydratuje `DateTime` přes `ADT\Utils\Utils::getDateTimeFromArray`. Serialize cesta pouští přes `allowed_classes` jen `DateTime`, `DateTimeImmutable` a třídy z konfigurace `allowedParameterClasses`; jiná třída (i vnořená) skončí `PermanentErrorException` - obsahu tabulky se nevěří (SEC-020).
 
 ### Schéma se spravuje samo
 

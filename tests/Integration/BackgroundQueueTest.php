@@ -7,6 +7,7 @@ use Doctrine\DBAL\Schema\SchemaException;
 use Tests\Support\Helper\OnErrorException;
 use Tests\Support\Helper\Logger;
 use Tests\Support\Helper\Mailer;
+use Tests\Support\Helper\ParameterObject;
 use ADT\BackgroundQueue\BackgroundQueue;
 use ADT\BackgroundQueue\Entity\BackgroundJob;
 use ADT\BackgroundQueue\Entity\Enums\ModeEnum;
@@ -237,6 +238,38 @@ class BackgroundQueueTest extends Unit
 		$backgroundQueue->processJob($backgroundJobs[0]->getId());
 		$backgroundJobs = self::fetchAllJobs($backgroundQueue);
 		$this->tester->assertEquals($expectedState, $backgroundJobs[0]->getState());
+	}
+
+	public function serializedParametersProvider(): array
+	{
+		return [
+			'allowed class' => [
+				'allowedParameterClasses' => [ParameterObject::class],
+				'expectedState' => BackgroundJob::STATE_FINISHED,
+				'expectedWakeups' => 1,
+			],
+			'class not allowed' => [
+				'allowedParameterClasses' => [],
+				'expectedState' => BackgroundJob::STATE_PERMANENTLY_FAILED,
+				'expectedWakeups' => 0,
+			],
+		];
+	}
+
+	/**
+	 * @dataProvider serializedParametersProvider
+	 * @throws Exception
+	 */
+	public function testSerializedParametersAllowedClasses(array $allowedParameterClasses, int $expectedState, int $expectedWakeups)
+	{
+		$backgroundQueue = self::getBackgroundQueue(extraConfig: ['allowedParameterClasses' => $allowedParameterClasses]);
+		$backgroundQueue->publish('process', [new ParameterObject('x')]);
+		ParameterObject::$wakeups = 0;
+
+		$backgroundQueue->processJob(self::fetchAllJobs($backgroundQueue)[0]->getId());
+
+		$this->tester->assertEquals($expectedState, self::fetchAllJobs($backgroundQueue)[0]->getState());
+		$this->tester->assertSame($expectedWakeups, ParameterObject::$wakeups);
 	}
 
 	public function waitingExceptionCloneProvider(): array

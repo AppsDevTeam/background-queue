@@ -3,6 +3,7 @@
 namespace ADT\BackgroundQueue\Entity;
 
 use ADT\BackgroundQueue\Entity\Enums\ModeEnum;
+use ADT\BackgroundQueue\Exception\PermanentErrorException;
 use ADT\Utils\Utils;
 use DateTime;
 use DateTimeImmutable;
@@ -11,6 +12,7 @@ use Exception;
 use Nette\Utils\Json;
 use Nette\Utils\JsonException;
 use ReflectionClass;
+use __PHP_Incomplete_Class;
 
 final class BackgroundJob
 {
@@ -146,10 +148,12 @@ final class BackgroundJob
 	}
 
 	/**
+	 * @param string[] $allowedClasses třídy objektů, které smí serializované parametry obsahovat (kromě DateTime a DateTimeImmutable)
 	 * @return array
 	 * @throws JsonException
+	 * @throws PermanentErrorException
 	 */
-	public function getParameters(): array
+	public function getParameters(array $allowedClasses = []): array
 	{
 		if ($this->parametersJson) {
 			return array_map(function ($value) {
@@ -160,7 +164,19 @@ final class BackgroundJob
 		$this->parameters = is_resource($this->parameters) ? stream_get_contents($this->parameters) : $this->parameters;
 
 		if (!is_null($this->parameters)) {
-			return unserialize($this->parameters);
+			// Obsahu tabulky nelze věřit (DB účet sdílí i jiné služby), takže unserialize nesmí vyrobit
+			// instanci libovolné třídy - jinak object injection přes gadget chain.
+			$parameters = @unserialize($this->parameters, ['allowed_classes' => array_merge([DateTime::class, DateTimeImmutable::class], $allowedClasses)]);
+
+			if (!is_array($parameters)) {
+				throw new PermanentErrorException('Parameters of job ' . $this->id . ' cannot be unserialized.');
+			}
+
+			if (($class = self::findIncompleteClass($parameters)) !== null) {
+				throw new PermanentErrorException('Parameters of job ' . $this->id . ' contain class "' . $class . '", which is not in allowedParameterClasses.');
+			}
+
+			return $parameters;
 		}
 
 		return [];
@@ -423,6 +439,31 @@ final class BackgroundJob
 	public function isModeRecurring(): bool
 	{
 		return $this->mode === ModeEnum::RECURRING;
+	}
+
+	private static function findIncompleteClass(mixed $value, array &$visited = []): ?string
+	{
+		if ($value instanceof __PHP_Incomplete_Class) {
+			return ((array) $value)['__PHP_Incomplete_Class_Name'];
+		}
+
+		if (is_object($value)) {
+			if (isset($visited[spl_object_id($value)])) {
+				return null;
+			}
+			$visited[spl_object_id($value)] = true;
+			$value = (array) $value;
+		}
+
+		if (is_array($value)) {
+			foreach ($value as $item) {
+				if (($class = self::findIncompleteClass($item, $visited)) !== null) {
+					return $class;
+				}
+			}
+		}
+
+		return null;
 	}
 
 	private function isJsonable(array $value): bool

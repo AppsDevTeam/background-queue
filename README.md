@@ -33,6 +33,7 @@ $backgroundQueue = new \ADT\BackgroundQueue\BackgroundQueue([
 		'processEmail2' => [ // možnost specifikace jiné fronty pro tento callback
 			'callback' => [$mailer, 'process'],
 			'queue' => 'general',
+			'clearParametersOnFinish' => true, // nepovinné, přebíjí globální volbu, viz 2.6
 		],
 	]
 	'notifyOnNumberOfAttempts' => 5, // počet pokusů o zpracování záznamu před zalogováním
@@ -52,6 +53,8 @@ $backgroundQueue = new \ADT\BackgroundQueue\BackgroundQueue([
 	'leaderFile' => '/run/cluster-leader/is-leader', // nepovinné (toto je default), soubor s `1`, když je tento uzel leader clusteru - konzumeři berou joby jen na něm; režim zapíná existence adresáře souboru, null = vypnuto, viz 6.3
 	'leaderStartDelay' => 30, // nepovinné, kolik sekund musí být uzel leaderem (mtime leaderFile), než na něm konzumeři začnou, viz 6.3
 	'allowedParameterClasses' => [\Nette\Mail\Message::class, \Nette\Mail\MimePart::class], // nepovinné, třídy objektů, které smí obsahovat parametry jobu (DateTime a DateTimeImmutable vždy), viz 2.1
+	'finishedJobRetention' => 0, // nepovinné, po kolika sekundách od vyřízení `background-queue:process` smaže FINISHED a REDUNDANT joby (0 = nemazat, default), viz 2.6
+	'clearParametersOnFinish' => false, // nepovinné, po úspěšném dokončení vymazat parametry jobu (lze i u callbacku), viz 2.6
 	'parametersFormat' => \ADT\BackgroundQueue\Entity\BackgroundJob::PARAMETERS_FORMAT_SERIALIZE, // nepovinné, určuje v jakém formátu budou do DB ukládána data v `background_job.parameters` (@see \ADT\BackgroundQueue\Entity\BackgroundJob::setParameters),
 ]);
 ```
@@ -255,7 +258,7 @@ Ve všech ostatních případech se záznam uloží jako úspěšně dokončený
 
 `background-queue:monitor` Jednorázově spočítá zaseklé joby: stavy `TEMPORARILY_FAILED` a `PERMANENTLY_FAILED` — jediné dva, ve kterých se joby drží dlouhodobě (ostatní stavy mají aktivní pojistku, viz 2.4 a 2.5) — a k tomu joby ve stavu `PROCESSING` běžící déle než 24 hodin. Ty kryjí jediný slepý bod reaperu: callback zaseknutý v nekonečné smyčce, který si přes middleware pořád posílá tep, takže pro reaper nikdy nezestárne. Nakonec hlásí joby ve stavech `READY` a `WAITING`, které by už měly běžet (měřeno od vzniku, resp. posledního pokusu, plus odklad) a déle než 24 hodin se nespustily. Pojistky je totiž jen znovu posílají do brokera, a když se tam nikdy nezpracují (mrtví konzumenti, zaseknutá skupina, opakovaně selhávající odklad do `WAITING`), točily by se bez povšimnutí. Počty vypíše na výstup a je-li co hlásit, pošle report i do loggeru: s úrovní `critical`, obsahuje-li `PERMANENTLY_FAILED`, dlouhoběžící `PROCESSING` nebo dlouho nespuštěné `READY` joby (nic z toho se bez ručního zásahu nespraví), jinak `warning`. Dlouhý `WAITING` sám `critical` není - příčinou bývá předchůdce ve skupině, který se v reportu objeví sám za sebe. Ideální spouštět cronem jednou denně o půlnoci (`0 0 * * *`).
 
-`background-queue:clear-finished` Smaže všechny vyřízené záznamy — stavy `FINISHED` i `REDUNDANT` (nadbytečné duplicity a joby pohlcené coalescingem).
+`background-queue:clear-finished` Smaže všechny vyřízené záznamy — stavy `FINISHED` i `REDUNDANT` (nadbytečné duplicity a joby pohlcené coalescingem). Maže po dávkách 1000 řádků, takže ani velká tabulka nedrží dlouhé zámky. Průběžné mazání bez cronu viz `finishedJobRetention` (2.6).
 
 `background-queue:clear-finished 14` Totéž, ale jen záznamy vyřízené před více než 14 dny. Stáří se měří od vyřízení (`finished_at`), ne od vzniku záznamu; u starých řádků bez vyplněného `finished_at` se bere `created_at`.
 
@@ -328,6 +331,57 @@ sekund nikdo nezapsal a kterým už uplynul případný odklad (`availableFrom`)
 je neškodný — pokud zpráva jen dlouho čekala v zaplněné frontě, duplicitní doručení zahodí podmíněný claim.
 Nastavte proto `lostMessageTimeout` s rezervou nad běžnou dobu čekání zprávy ve frontě, ať duplicity
 nevznikají zbytečně. Každý republish se zaloguje s úrovní `warning`.
+
+### 2.6 Citlivá data a retence dokončených jobů
+
+Parametry jobu leží v tabulce čitelně (JSON nebo `serialize()`) - u e-mailu je to celá zpráva včetně příjemce
+a obsahu, třeba jednorázového kódu. Dokončené joby se ve výchozím stavu nemažou, takže tam data zůstávají
+navždy. Na to jsou dvě nezávislé volby:
+
+**`clearParametersOnFinish`** - po úspěšném dokončení (`FINISHED`, včetně `SkipException` a uzavřeného jobu
+po `WaitingException`) a při označení za `REDUNDANT` se z řádku vymažou parametry. Zbytek řádku (stav, časy,
+`identifier`, `metadata`, `error_message`) zůstává pro diagnostiku. Nastavuje se globálně, nebo u
+jednotlivého callbacku, kde přebíjí globální hodnotu:
+
+```php
+'callbacks' => [
+	'sendEmail' => [
+		'callback' => [$mailer, 'processSend'],
+		'clearParametersOnFinish' => true,
+	],
+],
+```
+
+- Selhaným ani čekajícím jobům se parametry nemažou - bez nich by nešlo zjistit, s čím callback selhal,
+  a opakovaný pokus by neměl s čím běžet.
+- Klon, který po sobě job nechává (`RECURRING`, `WaitingException`), parametry dostane; vymažou se až jemu
+  po jeho dokončení.
+- Dokončený job s vymazanými parametry už nejde znovu spustit ručním přepnutím do `BACK_TO_BROKER` -
+  callback by dostal prázdné parametry.
+- `metadata` z `onProcessingGetMetadata` se nemažou; co do nich aplikace dá, za to odpovídá sama.
+
+**`finishedJobRetention`** - počet sekund od vyřízení (`finished_at`, u starých řádků bez něj `created_at`),
+po kterém `background-queue:process` smaže joby ve stavech `FINISHED` a `REDUNDANT`. `TEMPORARILY_FAILED`,
+`PERMANENTLY_FAILED`, `PROCESSING` ani čekající joby nemaže nikdy. Maže se na konci každého běhu `process`,
+po dávkách 1000 řádků podle primárního klíče a nejvýš 10 dávek za běh, takže jeden běh smaže nejvýš
+10 000 řádků, aby úklid nezdržel cron. Strop platí trvale, nejen pro první úklid velké tabulky: ten se
+rozloží do více běhů, ale stejně tak úklid nestihne frontu, která mezi dvěma běhy `process` vyřídí víc než
+10 000 jobů - tabulka pak dál roste. Takovou frontu uklízejte cronem `background-queue:clear-finished`
+(bez stropu) nebo pouštějte `process` častěji. Výběr jde po indexu `(state, finished_at)`. Chyba úklidu se
+jen zaloguje (`warning`), zpracování jobů neovlivní. Je to alternativa k cronu `background-queue:clear-finished`.
+
+Obě volby jsou ve výchozím stavu vypnuté, takže se po aktualizaci nic nemaže samo. Důvody:
+
+- `UNIQUE` job se označí za `REDUNDANT`, existuje-li **jakýkoli** starší job se stejným `identifier`,
+  i dokončený. Po smazání dokončeného jobu se proto stejný `UNIQUE` job při dalším publikování znovu
+  provede - záruka „jen jednou“ platí jen po dobu retence. Retenci nastavte delší, než je okno, ve kterém
+  se duplicity mohou objevit.
+- Aplikace může dokončené joby číst (audit, diagnostika, vlastní reporty) a mazat jí je bez jejího vědomí by
+  byla změna chování.
+
+Doporučení pro joby s osobními údaji nebo tajemstvími: `clearParametersOnFinish: true` u daného callbacku
+(data zmizí hned po dokončení) a k tomu `finishedJobRetention` (např. `1209600` = 14 dní), aby tabulka
+nerostla bez omezení a dokončené joby z ní mizely i s ostatními sloupci.
 
 ### 3 Monitoring
 
@@ -492,3 +546,5 @@ DELETE FROM background_job WHERE callback_name = '_processWaitingJobs';
 ```
 
 Dokud tam zůstanou, nic se nerozbije - jen se do logu můžou dostat chyby `Callback "_processWaitingJobs" does not exist.` ze starých zpráv v brokeru.
+
+**Retence dokončených jobů a mazání parametrů (`finishedJobRetention`, `clearParametersOnFinish`).** Nové volby jsou ve výchozím stavu vypnuté, chování se po aktualizaci nemění (proč viz 2.6). Mění se jen schéma: index na `state` nahradil složený index `(state, finished_at)`, který potřebuje úklid podle stáří. Spusťte po nasazení `background-queue:update-schema` (smaže starý index a založí nový). U velké tabulky nejdřív smažte staré dokončené joby (`background-queue:clear-finished N` už maže po dávkách) - založení indexu je pak rychlejší a na Galeře, kde DDL blokuje celý cluster, kratší.

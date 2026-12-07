@@ -74,7 +74,11 @@ Samotná promotion (`promoteWaitingJob()`) je podmíněná: `UPDATE ... WHERE id
 
 Dřív to obstarával interní opakující se job `_processWaitingJobs`; ten byl zrušen (byl jediný bod selhání - po `PERMANENTLY_FAILED` už se nikdy nenahradil a všechny skupiny zamrzly). Zbylé řádky v ostrých databázích se mažou ručně, knihovna po nich neuklízí. Podrobně v `docs/priority-serialgroup.md`, kapitola „Přepracování probouzení WAITING jobů".
 
-Pozn. k pojmu „nedokončeno": `getPreviousUnfinishedJobId()` bere jako blokující `READY_TO_PROCESS_STATES + PROCESSING`, `getUnfinishedJobIdentifiers()` (RECURRING/UNIQUE) používá `BackgroundJob::TERMINAL_STATES` = `FINISHED_STATES` + `PERMANENTLY_FAILED`. `FINISHED_STATES` samo znamená „vyřízeno v pořádku" a řídí `finished_at` i úklid `clearFinishedJobs()` (ten stáří měří od `finished_at` s fallbackem na `created_at`; maže tedy i `REDUNDANT`).
+Pozn. k pojmu „nedokončeno": `getPreviousUnfinishedJobId()` bere jako blokující `READY_TO_PROCESS_STATES + PROCESSING`, `getUnfinishedJobIdentifiers()` (RECURRING/UNIQUE) používá `BackgroundJob::TERMINAL_STATES` = `FINISHED_STATES` + `PERMANENTLY_FAILED`. `FINISHED_STATES` samo znamená „vyřízeno v pořádku" a řídí `finished_at` i úklid `deleteFinishedJobs()` (ten stáří měří od `finished_at` s fallbackem na `created_at`; maže tedy i `REDUNDANT`).
+
+### Retence a mazání parametrů dokončených jobů
+
+`deleteFinishedJobs()` maže po dávkách `PURGE_BATCH_SIZE` (SELECT id po indexu `(state, finished_at)`, pak DELETE podle PK se znovu kontrolovaným stavem). Volá ho `clearFinishedJobs()` (command `clear-finished`, bez limitu dávek) a na konci `process()` `purgeExpiredFinishedJobs()`, je-li nastavené `finishedJobRetention` (sekundy, default 0 = vypnuto), s limitem `PURGE_MAX_BATCHES_PER_RUN`; chyba úklidu se jen zaloguje. `clearParametersOnFinish` (globálně, nebo u callbacku - ten přebíjí, viz `shouldClearParametersOnFinish()`) vymaže `parameters`/`parameters_json` při přechodu do `FINISHED` a `REDUNDANT` (i v `markCoalescedJobsRedundant()`); u `RECURRING` ne, klon bere parametry z entity a řádek se stejně maže. Obojí je default vypnuté kvůli `UNIQUE`: `isRedundant()` hledá jakýkoli starší job s identifikátorem, i dokončený, takže smazání řádku záruku „jen jednou" omezí na dobu retence.
 
 ### ModeEnum (normal / unique / recurring)
 

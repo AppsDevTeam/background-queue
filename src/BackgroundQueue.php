@@ -83,6 +83,13 @@ class BackgroundQueue
 	// rezerva na to, aby předchozí leader stihl své konzumery zastavit. Viz Leader.
 	private const DEFAULT_LEADER_START_DELAY = 30;
 
+	// Úklid dokončených jobů maže po dávkách podle PK: jeden DELETE nad celou historií by dlouho držel
+	// zámky na indexu state (claimy nových jobů by čekaly) a na Galeře by narazil na limit writesetu.
+	// Retence v process() (finishedJobRetention) navíc smaže nejvýš PURGE_MAX_BATCHES_PER_RUN dávek
+	// za běh, aby první úklid velké tabulky nezdržel cron - zbytek doberou další běhy.
+	private const PURGE_BATCH_SIZE = 1000;
+	private const PURGE_MAX_BATCHES_PER_RUN = 10;
+
 	private array $config;
 	private bool $connectionCreated = false;
 	private Connection $connection;
@@ -152,6 +159,12 @@ class BackgroundQueue
 		}
 		if (!isset($config['leaderStartDelay'])) {
 			$config['leaderStartDelay'] = self::DEFAULT_LEADER_START_DELAY;
+		}
+		if (!isset($config['finishedJobRetention'])) {
+			$config['finishedJobRetention'] = 0;
+		}
+		if (!isset($config['clearParametersOnFinish'])) {
+			$config['clearParametersOnFinish'] = false;
 		}
 		$this->config = $config;
 		$this->connection = $config['connection'];
@@ -312,6 +325,34 @@ class BackgroundQueue
 			$this->promoteWaitingJobs();
 			$this->republishLostMessages();
 		}
+
+		$this->purgeExpiredFinishedJobs();
+	}
+
+	/**
+	 * Retence dokončených jobů (finishedJobRetention): smaže FINISHED a REDUNDANT joby vyřízené před
+	 * více než finishedJobRetention sekundami. Selhané a čekající joby nechává být.
+	 *
+	 * @throws Exception
+	 */
+	private function purgeExpiredFinishedJobs(): void
+	{
+		if (!$this->config['finishedJobRetention']) {
+			return;
+		}
+
+		$finishedBefore = (new DateTimeImmutable())->modify('-' . (int) $this->config['finishedJobRetention'] . ' seconds');
+
+		try {
+			$this->deleteFinishedJobs($finishedBefore, self::PURGE_MAX_BATCHES_PER_RUN);
+		} catch (DeadlockException) {
+			// process() běží na každém hostu, takže tytéž řádky může zrovna mazat úklid jinde
+			// (na Galeře certifikační konflikt). Ten to dokončí, případně příští běh - není co hlásit.
+		} catch (Exception $e) {
+			// Úklid je vedlejší: výjimka by shodila cron, který jinak vrací do hry uvázlé joby.
+			// Co se nesmazalo teď, smaže příští běh.
+			$this->logger->log('warning', new Exception('BackgroundQueue' . $this->getDatabaseLabel() . ': Purging finished jobs failed.', 0, $e));
+		}
 	}
 
 	/**
@@ -422,6 +463,9 @@ class BackgroundQueue
 
 		if ($this->isRedundant($entity)) {
 			$entity->setState(BackgroundJob::STATE_REDUNDANT);
+			if ($this->shouldClearParametersOnFinish($entity->getCallbackName())) {
+				$entity->clearParameters();
+			}
 			$this->save($entity);
 			// I tímhle přechodem job přestal být překážkou pro svou skupinu, takže se za sebou musí uklidit
 			// stejně jako dole po doběhnutí callbacku. Selhání probuzení (např. chyba zámku při ztraceném
@@ -617,6 +661,10 @@ class BackgroundQueue
 		try {
 			$entity->setState($state)
 				->setErrorMessage($e ? $e->getMessage() : null);
+			// RECURRING ne: klon níž bere parametry z této entity a dokončený řádek se hned potom maže.
+			if ($state === BackgroundJob::STATE_FINISHED && !$entity->isModeRecurring() && $this->shouldClearParametersOnFinish($entity->getCallbackName())) {
+				$entity->clearParameters();
+			}
 			$this->save($entity);
 			if ($state === BackgroundJob::STATE_FINISHED) {
 				if ($entity->isModeRecurring()) {
@@ -776,21 +824,61 @@ class BackgroundQueue
 	 */
 	public function clearFinishedJobs(?int $days = null): void
 	{
+		$this->deleteFinishedJobs($days ? (new DateTime('midnight'))->modify('-' . $days . ' days') : null);
+	}
+
+	/**
+	 * Smaže po dávkách (viz PURGE_BATCH_SIZE) vyřízené joby, volitelně jen ty vyřízené před $finishedBefore.
+	 * Bez $maxBatches maže, dokud nějaké zbývají. Vrací počet smazaných řádků.
+	 *
+	 * @throws \Doctrine\DBAL\Exception
+	 */
+	private function deleteFinishedJobs(?DateTimeInterface $finishedBefore, ?int $maxBatches = null): int
+	{
 		// Uklízí se všechny "vyřízeno v pořádku" stavy (FINISHED_STATES), tedy i REDUNDANT - ten vzniká
 		// průběžně coalescingem a UNIQUE duplicitami a dřív se neuklízel vůbec, takže se hromadil navěky.
-		$qb = $this->createQueryBuilder()
-			->delete($this->getConfig()['tableName'])
-			->andWhere('state IN (:state)')
-			->setParameter('state', array_values(BackgroundJob::FINISHED_STATES), ArrayParameterType::INTEGER);
+		$states = array_values(BackgroundJob::FINISHED_STATES);
 
-		if ($days) {
-			// Stáří se měří od vyřízení (finished_at), ne od vzniku - dlouho čekající job by se jinak smazal
-			// hned po dokončení. COALESCE kryje řádky bez finished_at (zapsané před zavedením sloupce).
-			$qb->andWhere('COALESCE(finished_at, created_at) <= :ago')
-				->setParameter('ago', (new DateTime('midnight'))->modify('-' . $days . ' days')->format('Y-m-d H:i:s'));
+		$deleted = 0;
+		for ($batch = 0; $maxBatches === null || $batch < $maxBatches; $batch++) {
+			$qb = $this->connection->createQueryBuilder()
+				->select('id')
+				->from($this->config['tableName'])
+				->where('queue LIKE :queue')
+				->andWhere('state IN (:states)')
+				->setParameter('queue', $this->config['queue'] . '%')
+				->setParameter('states', $states, ArrayParameterType::INTEGER)
+				->setMaxResults(self::PURGE_BATCH_SIZE);
+
+			if ($finishedBefore) {
+				// Stáří se měří od vyřízení (finished_at), ne od vzniku - dlouho čekající job by se jinak smazal
+				// hned po dokončení. Řádky bez finished_at (zapsané před zavedením sloupce) berou created_at.
+				// Rozepsané místo COALESCE, aby dotaz šel po indexu (state, finished_at).
+				$qb->andWhere('(finished_at <= :finishedBefore OR (finished_at IS NULL AND created_at <= :createdBefore))')
+					->setParameter('finishedBefore', $finishedBefore->format('Y-m-d H:i:s'))
+					->setParameter('createdBefore', $finishedBefore->format('Y-m-d H:i:s'));
+			}
+
+			$ids = $qb->executeQuery()->fetchFirstColumn();
+			if (!$ids) {
+				break;
+			}
+
+			// Stav se kontroluje znovu: mezi SELECTem a DELETE mohl job někdo ručně vrátit do hry (BACK_TO_BROKER).
+			$deleted += (int) $this->connection->createQueryBuilder()
+				->delete($this->config['tableName'])
+				->where('id IN (:ids)')
+				->andWhere('state IN (:states)')
+				->setParameter('ids', array_map('intval', $ids), ArrayParameterType::INTEGER)
+				->setParameter('states', $states, ArrayParameterType::INTEGER)
+				->executeStatement();
+
+			if (count($ids) < self::PURGE_BATCH_SIZE) {
+				break;
+			}
 		}
 
-		$qb->executeStatement();
+		return $deleted;
 	}
 
 	/**
@@ -831,7 +919,9 @@ class BackgroundQueue
 
 		$table->setPrimaryKey(['id']);
 		$table->addIndex(['identifier']);
-		$table->addIndex(['state']);
+		// finished_at kvůli úklidu dokončených jobů podle stáří (deleteFinishedJobs); dotazům jen podle stavu
+		// slouží stejně jako dřívější samostatný index na state.
+		$table->addIndex(['state', 'finished_at']);
 		// Pro výběr pohlcených jobů v markCoalescedJobsRedundant (jen rychlost - zápis tam jde podle PK)
 		$table->addIndex(['serial_group', 'coalesce_threshold']);
 
@@ -1120,8 +1210,8 @@ class BackgroundQueue
 	 */
 	private function markCoalescedJobsRedundant(BackgroundJob $entity): void
 	{
-		$ids = $this->connection->createQueryBuilder()
-			->select('id')
+		$rows = $this->connection->createQueryBuilder()
+			->select('id', 'callback_name')
 			->from($this->config['tableName'])
 			->where('queue LIKE :queue')
 			->andWhere('state IN (:states)')
@@ -1135,11 +1225,17 @@ class BackgroundQueue
 			->setParameter('selfId', $entity->getId())
 			->setParameter('threshold', $entity->getCoalesceThreshold())
 			->executeQuery()
-			->fetchFirstColumn();
+			->fetchAllAssociative();
 
-		if (!$ids) {
+		if (!$rows) {
 			return;
 		}
+
+		$ids = array_map(fn(array $row) => (int) $row['id'], $rows);
+		$clearParametersIds = array_map(
+			fn(array $row) => (int) $row['id'],
+			array_filter($rows, fn(array $row) => $this->shouldClearParametersOnFinish($row['callback_name']))
+		);
 
 		// Kromě stavu se zapisuje i finished_at (REDUNDANT je "vyřízeno v pořádku" - setState() by ho
 		// nastavil taky a clearFinishedJobs() podle něj měří stáří) a updated_at (konvence "naposledy sáhnuto").
@@ -1154,10 +1250,33 @@ class BackgroundQueue
 			->setParameter('redundantState', BackgroundJob::STATE_REDUNDANT)
 			->setParameter('finishedAt', $now)
 			->setParameter('updatedAt', $now)
-			->setParameter('ids', array_map('intval', $ids), ArrayParameterType::INTEGER)
+			->setParameter('ids', $ids, ArrayParameterType::INTEGER)
 			->setParameter('states', array_values(BackgroundJob::READY_TO_PROCESS_STATES), ArrayParameterType::INTEGER);
 
 		$this->executeWithDeadlockRetry($qb);
+
+		if (!$clearParametersIds) {
+			return;
+		}
+
+		$this->executeWithDeadlockRetry(
+			$this->connection->createQueryBuilder()
+				->update($this->config['tableName'])
+				->set('parameters', 'NULL')
+				->set('parameters_json', 'NULL')
+				->where('id IN (:ids)')
+				->andWhere('state = :redundantState')
+				->setParameter('ids', $clearParametersIds, ArrayParameterType::INTEGER)
+				->setParameter('redundantState', BackgroundJob::STATE_REDUNDANT)
+		);
+	}
+
+	private function shouldClearParametersOnFinish(string $callbackName): bool
+	{
+		$callback = $this->config['callbacks'][$callbackName] ?? null;
+		$own = is_array($callback) ? ($callback['clearParametersOnFinish'] ?? null) : null;
+
+		return (bool) ($own ?? $this->config['clearParametersOnFinish']);
 	}
 
 	/**

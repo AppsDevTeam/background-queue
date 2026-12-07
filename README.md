@@ -51,6 +51,7 @@ $backgroundQueue = new \ADT\BackgroundQueue\BackgroundQueue([
 	'lostMessageTimeout' => 3600, // nepovinné, po kolika sekundách bez zápisu se u jobu ve stavu READY/TEMPORARILY_FAILED považuje zpráva v brokeru za ztracenou a publikuje se znovu (0 = vypnuto), viz 2.5
 	'leaderFile' => '/run/cluster-leader/is-leader', // nepovinné (toto je default), soubor s `1`, když je tento uzel leader clusteru - konzumeři berou joby jen na něm; režim zapíná existence adresáře souboru, null = vypnuto, viz 6.3
 	'leaderStartDelay' => 30, // nepovinné, kolik sekund musí být uzel leaderem (mtime leaderFile), než na něm konzumeři začnou, viz 6.3
+	'allowedParameterClasses' => [\Nette\Mail\Message::class, \Nette\Mail\MimePart::class], // nepovinné, třídy objektů, které smí obsahovat parametry jobu (DateTime a DateTimeImmutable vždy), viz 2.1
 	'parametersFormat' => \ADT\BackgroundQueue\Entity\BackgroundJob::PARAMETERS_FORMAT_SERIALIZE, // nepovinné, určuje v jakém formátu budou do DB ukládána data v `background_job.parameters` (@see \ADT\BackgroundQueue\Entity\BackgroundJob::setParameters),
 ]);
 ```
@@ -200,6 +201,8 @@ class Mailer
 Záznam se uloží ve stavu `READY`.
 
 Parametr `$parameters` může přijímat jakýkoliv běžný typ (pole, objekt, string, ...) či jejich kombinace (pole objektů), a to dokonce i binární data.
+
+Parametry obsahující jiné objekty než `DateTimeInterface` se ukládají přes `serialize()`. Při zpracování se z nich smí vytvořit jen objekty tříd uvedených v `allowedParameterClasses` (a vždy `DateTime` a `DateTimeImmutable`; enumy nejsou omezené), a to včetně vnořených objektů - např. `Nette\Mail\Message` potřebuje i `Nette\Mail\MimePart` a případně `Nette\Utils\DateTime`. Obsahují-li parametry jinou třídu, job skončí ve stavu `PERMANENTLY_FAILED` s chybou, která třídu jmenuje. Brání to object injection, pokud by se do tabulky dostal podvržený záznam.
 
 Parametr `$serialGroup` je nepovinný - jeho zadáním zajistítě, že všechny joby se stejným serialGroup budou provedeny sériově. Job, který ve své skupině narazí na dosud nedokončeného předchůdce, se odloží do stavu `WAITING`; jakmile předchůdce dojede, jeho konzument sám vrátí hlavu skupiny (nejvyšší priorita, při shodě nejnižší ID) na `READY` a znovu ji zařadí do brokera. `background-queue:process` totéž dělá jako záchrannou síť pro případ, že by k probuzení nedošlo (zabitý konzument, ztracená zpráva).
 

@@ -131,6 +131,9 @@ class BackgroundQueue
 		if (min($config['priorities']) < 0 || max($config['priorities']) > 999) {
 			throw new Exception('There are value out of range 0-999 in priorities list: ' . implode(',', $config['priorities']));
 		}
+		if (!isset($config['allowedParameterClasses'])) {
+			$config['allowedParameterClasses'] = [];
+		}
 		if (!isset($config['bulkSize'])) {
 			$config['bulkSize'] = 1;
 		}
@@ -491,7 +494,7 @@ class BackgroundQueue
 				$entity->updatePid();
 
 				if ($this->config['onProcessingGetMetadata']) {
-					$metadata = $this->config['onProcessingGetMetadata']($entity->getParameters());
+					$metadata = $this->config['onProcessingGetMetadata']($entity->getParameters($this->config['allowedParameterClasses']));
 					$entity->setMetadata($metadata);
 				}
 
@@ -545,7 +548,7 @@ class BackgroundQueue
 
 		try {
 			if ($this->config['onBeforeProcess']) {
-				$this->config['onBeforeProcess']($entity->getParameters());
+				$this->config['onBeforeProcess']($entity->getParameters($this->config['allowedParameterClasses']));
 			}
 
 			if (PHP_VERSION_ID >= 80200) {
@@ -556,9 +559,9 @@ class BackgroundQueue
 			$startTime = microtime(true);
 
 			if (PHP_VERSION_ID < 80000) {
-				$callback(...array_values($entity->getParameters()));
+				$callback(...array_values($entity->getParameters($this->config['allowedParameterClasses'])));
 			} else {
-				$callback(...$entity->getParameters());
+				$callback(...$entity->getParameters($this->config['allowedParameterClasses']));
 			}
 
 			$endTime = microtime(true);
@@ -568,12 +571,12 @@ class BackgroundQueue
 			$entity->setMemory($memory);
 
 			if ($this->config['onAfterProcess']) {
-				$this->config['onAfterProcess']($entity->getParameters());
+				$this->config['onAfterProcess']($entity->getParameters($this->config['allowedParameterClasses']));
 			}
 		} catch (Throwable $e) {
 			if ($this->config['onError']) {
 				try {
-					$this->config['onError']($e, $entity->getParameters());
+					$this->config['onError']($e, $entity->getParameters($this->config['allowedParameterClasses']));
 				} catch (Throwable $e) {}
 			}
 
@@ -1932,7 +1935,7 @@ class BackgroundQueue
 	private function cloneAndPublish(BackgroundJob $entity): void
 	{
 		if (!$this->hasOtherUnfinishedJob($entity)) {
-			$this->publish($entity->getCallbackName(), $entity->getParameters(), $entity->getSerialGroup(), $entity->getIdentifier(), $entity->getMode(), $this->config['waitingJobExpiration'], $entity->getPriority());
+			$this->publish($entity->getCallbackName(), $entity->getParameters($this->config['allowedParameterClasses']), $entity->getSerialGroup(), $entity->getIdentifier(), $entity->getMode(), $this->config['waitingJobExpiration'], $entity->getPriority());
 		}
 	}
 

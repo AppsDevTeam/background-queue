@@ -268,6 +268,8 @@ Ve všech ostatních případech se záznam uloží jako úspěšně dokončený
 
 `background-queue:update-schema` Aktualizuje databázové schéma, pokud je potřeba.
 
+`background-queue:update-schema --dump-sql` Jen vypíše SQL, které by schéma aktualizovalo (jeden příkaz na řádek), nic nespustí - prázdný výstup = schéma je aktuální. Deploy z něj pozná změnu tabulky po aktualizaci knihovny i bez migrací aplikace (adt/make ho přidá do plánu migrací).
+
 Všechny commandy jsou chráněny proti vícenásobnému spuštění.
 
 ### 2.3 Callbacky

@@ -889,6 +889,19 @@ class BackgroundQueue
 	 */
 	public function updateSchema(): void
 	{
+		foreach ($this->getUpdateSchemaSql() as $sql) {
+			$this->executeStatement($sql);
+		}
+	}
+
+	/**
+	 * @return list<string>
+	 * @throws \Doctrine\DBAL\Exception
+	 * @throws SchemaException
+	 * @internal
+	 */
+	public function getUpdateSchemaSql(): array
+	{
 		$schema = new Schema([], [], $this->createSchemaManager()->createSchemaConfig());
 
 		$table = $schema->createTable($this->config['tableName']);
@@ -932,9 +945,8 @@ class BackgroundQueue
 		} else {
 			$sqls = $this->connection->getDatabasePlatform()->getCreateTableSQL($table);
 		}
-		foreach ($sqls as $sql) {
-			$this->executeStatement($sql);
-		}
+
+		return $sqls;
 	}
 
 	public function dieIfNecessary(): void

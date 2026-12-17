@@ -1849,6 +1849,28 @@ class BackgroundQueueTest extends Unit
 		$this->tester->assertNotContains(['state'], $indexColumns);
 	}
 
+	/**
+	 * @throws Exception
+	 */
+	public function testGetUpdateSchemaSqlDoesNotChangeSchema()
+	{
+		$backgroundQueue = self::getBackgroundQueue();
+		$table = $_ENV['PROJECT_DB_TABLENAME'];
+		$connection = self::rawConnection();
+
+		$backgroundQueue->updateSchema();
+		$this->tester->assertSame([], $backgroundQueue->getUpdateSchemaSql());
+
+		$connection->executeStatement('ALTER TABLE ' . $table . ' DROP COLUMN memory');
+		$sqls = $backgroundQueue->getUpdateSchemaSql();
+		$this->tester->assertCount(1, $sqls);
+		$this->tester->assertStringContainsString('memory', $sqls[0]);
+		$this->tester->assertArrayNotHasKey('memory', $connection->createSchemaManager()->listTableColumns($table));
+
+		$backgroundQueue->updateSchema();
+		$this->tester->assertSame([], $backgroundQueue->getUpdateSchemaSql());
+	}
+
 	private static function insertFinishedJobs(int $count, DateTimeImmutable $finishedAt): void
 	{
 		$connection = self::rawConnection();

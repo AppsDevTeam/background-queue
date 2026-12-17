@@ -91,7 +91,7 @@ Pozn. k pojmu „nedokončeno": `getPreviousUnfinishedJobId()` bere jako blokuj�
 
 ### Schéma se spravuje samo
 
-`updateSchema()` sestaví definici tabulky v kódu a porovná ji s živým schématem (vytvoření nebo `ALTER`). Volá se automaticky při prvním použití; nejsou žádné migrační soubory. Název tabulky je konfigurovatelný (`tableName`, výchozí `background_job`).
+`updateSchema()` sestaví definici tabulky v kódu a porovná ji s živým schématem (vytvoření nebo `ALTER`). Sama se nevolá, spouští ji jen příkaz `update-schema` (deploy po migracích aplikace); `getUpdateSchemaSql()` (`update-schema --dump-sql`) vrátí SQL bez spuštění, aby deploy změnu schématu viděl v plánu migrací. Migrační soubory nejsou. Název tabulky je konfigurovatelný (`tableName`, výchozí `background_job`).
 
 ### Práce s connection - dvě odlišná spojení, záměrně
 

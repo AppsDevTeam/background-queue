@@ -22,6 +22,7 @@ use Doctrine\DBAL\Query\QueryBuilder;
 use Doctrine\DBAL\Schema\AbstractSchemaManager;
 use Doctrine\DBAL\Schema\Schema;
 use Doctrine\DBAL\Schema\SchemaException;
+use Doctrine\DBAL\Schema\Table;
 use Doctrine\DBAL\Types\Types;
 use Error;
 use Exception;
@@ -882,15 +883,12 @@ class BackgroundQueue
 	}
 
 	/**
-	 * @throws \Doctrine\DBAL\Exception
-	 * @throws SchemaException*
-	 * @throws Exception
-	 * @internal
+	 * Definice tabulky jobů - jediná, bere ji update-schema i Doctrine migrace projektu (Doctrine\SchemaSubscriber).
+	 *
+	 * @throws SchemaException
 	 */
-	public function updateSchema(): void
+	public function addTableToSchema(Schema $schema): Table
 	{
-		$schema = new Schema([], [], $this->createSchemaManager()->createSchemaConfig());
-
 		$table = $schema->createTable($this->config['tableName']);
 
 		$table->addColumn('id', Types::BIGINT, ['unsigned' => true])->setAutoincrement(true)->setNotnull(true);
@@ -924,6 +922,45 @@ class BackgroundQueue
 		$table->addIndex(['state', 'finished_at']);
 		// Pro výběr pohlcených jobů v markCoalescedJobsRedundant (jen rychlost - zápis tam jde podle PK)
 		$table->addIndex(['serial_group', 'coalesce_threshold']);
+
+		return $table;
+	}
+
+	public function getTableName(): string
+	{
+		return $this->config['tableName'];
+	}
+
+	/**
+	 * Patří tabulka jobů do databáze $connection? Totéž spojení, nebo jiné do stejné databáze.
+	 */
+	public function usesConnection(Connection $connection): bool
+	{
+		if ($connection === $this->appConnection) {
+			return true;
+		}
+
+		$params = $connection->getParams();
+		$ownParams = $this->appConnection->getParams();
+		foreach (['driver', 'host', 'port', 'unix_socket', 'dbname'] as $key) {
+			if (($params[$key] ?? null) != ($ownParams[$key] ?? null)) {
+				return false;
+			}
+		}
+
+		return true;
+	}
+
+	/**
+	 * @throws \Doctrine\DBAL\Exception
+	 * @throws SchemaException*
+	 * @throws Exception
+	 * @internal
+	 */
+	public function updateSchema(): void
+	{
+		$schema = new Schema([], [], $this->createSchemaManager()->createSchemaConfig());
+		$table = $this->addTableToSchema($schema);
 
 		$schemaManager = $this->createSchemaManager();
 		if ($schemaManager->tablesExist([$this->config['tableName']])) {

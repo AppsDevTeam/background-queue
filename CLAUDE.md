@@ -89,9 +89,9 @@ Pozn. k pojmu „nedokončeno": `getPreviousUnfinishedJobId()` bere jako blokuj�
 
 `BackgroundJob` ukládá parametry do **jednoho ze dvou sloupců**: `parameters_json` (když platí `isJsonable()` - pouze skaláry/pole/`DateTimeInterface`) nebo `parameters` (BLOB, PHP `serialize()`, podporuje libovolné objekty a binární data). `getParameters()` čte ten, který je nastaven; JSON cesta rehydratuje `DateTime` přes `ADT\Utils\Utils::getDateTimeFromArray`. Serialize cesta pouští přes `allowed_classes` jen `DateTime`, `DateTimeImmutable` a třídy z konfigurace `allowedParameterClasses`; jiná třída (i vnořená) skončí `PermanentErrorException` - obsahu tabulky se nevěří (SEC-020).
 
-### Schéma se spravuje samo
+### Schéma tabulek fronty
 
-`updateSchema()` sestaví definici tabulky v kódu a porovná ji s živým schématem (vytvoření nebo `ALTER`). Volá se automaticky při prvním použití; nejsou žádné migrační soubory. Název tabulky je konfigurovatelný (`tableName`, výchozí `background_job`).
+Definici tabulky jobů drží jen `addTableToSchema()`, řídicí tabulku Dbal brokeru `Broker\Dbal\Manager::addControlTableToSchema()`. Do projektu se dostanou dvěma cestami: `Doctrine\SchemaSubscriber` (`postGenerateSchema` ORM) je přidá do schématu entit, takže změny chodí migracemi projektu (`migrations:diff`, schválení v plánu deploye) a entita na stejnou tabulku schéma shodí; projekty bez migrací pouštějí `updateSchema()` (command `update-schema`). Sama se nevolá; jen řídicí tabulku zakládá Dbal broker při prvním použití (`ensureSchema()`). `testOrmSchemaMatchesUpdateSchema` hlídá, že obě cesty dávají totéž schéma.
 
 ### Práce s connection - dvě odlišná spojení, záměrně
 

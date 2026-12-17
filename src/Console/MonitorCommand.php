@@ -33,6 +33,11 @@ class MonitorCommand extends Command
 		];
 
 		foreach ($report as $_state => $_data) {
+			// Cron posílá e-mailem každý výstup, nulové stavy proto jen s -v
+			if (!$_data['count'] && !$output->isVerbose()) {
+				continue;
+			}
+
 			$output->writeln(sprintf(
 				'%s (%d): %d%s',
 				$labels[$_state] ?? 'STATE',

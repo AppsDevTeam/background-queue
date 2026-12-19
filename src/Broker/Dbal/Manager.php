@@ -10,6 +10,8 @@ use Doctrine\DBAL\Connection;
 use Doctrine\DBAL\DriverManager;
 use Doctrine\DBAL\Exception as DbalException;
 use Doctrine\DBAL\Platforms\PostgreSQLPlatform;
+use Doctrine\DBAL\Schema\Schema;
+use Doctrine\DBAL\Schema\SchemaException;
 use Doctrine\DBAL\Schema\Table;
 use Doctrine\DBAL\Types\Types;
 use PDO;
@@ -106,7 +108,7 @@ class Manager
 
 	public function getControlTable(): string
 	{
-		return $this->getJobTable() . self::CONTROL_TABLE_SUFFIX;
+		return self::getControlTableName($this->getJobTable());
 	}
 
 	/**
@@ -132,20 +134,41 @@ class Manager
 		$connection = $this->getConnection();
 		$schemaManager = $connection->createSchemaManager();
 		if (!$schemaManager->tablesExist([$this->getControlTable()])) {
-			$table = new Table($this->getControlTable());
-			$table->addColumn('id', Types::BIGINT, ['unsigned' => true])->setAutoincrement(true)->setNotnull(true);
-			$table->addColumn('queue', Types::STRING, ['length' => 255])->setNotnull(true);
-			$table->addColumn('label', Types::STRING, ['length' => 255])->setNotnull(false);
-			$table->addColumn('command', Types::STRING, ['length' => 32])->setNotnull(true);
-			$table->addColumn('created_at', Types::DATETIME_IMMUTABLE)->setNotnull(true);
-			$table->setPrimaryKey(['id']);
-			$table->addIndex(['queue', 'label']);
+			$table = self::defineControlTable(new Table($this->getControlTable()));
 			foreach ($connection->getDatabasePlatform()->getCreateTableSQL($table) as $sql) {
 				$connection->executeStatement($sql);
 			}
 		}
 
 		$this->schemaChecked = true;
+	}
+
+	/**
+	 * Řídicí tabulka ve schématu Doctrine ORM (Doctrine\SchemaSubscriber), aby ji migrace projektu neměly za cizí.
+	 *
+	 * @throws SchemaException
+	 */
+	public static function addControlTableToSchema(Schema $schema, string $jobTable): Table
+	{
+		return self::defineControlTable($schema->createTable(self::getControlTableName($jobTable)));
+	}
+
+	public static function getControlTableName(string $jobTable): string
+	{
+		return $jobTable . self::CONTROL_TABLE_SUFFIX;
+	}
+
+	private static function defineControlTable(Table $table): Table
+	{
+		$table->addColumn('id', Types::BIGINT, ['unsigned' => true])->setAutoincrement(true)->setNotnull(true);
+		$table->addColumn('queue', Types::STRING, ['length' => 255])->setNotnull(true);
+		$table->addColumn('label', Types::STRING, ['length' => 255])->setNotnull(false);
+		$table->addColumn('command', Types::STRING, ['length' => 32])->setNotnull(true);
+		$table->addColumn('created_at', Types::DATETIME_IMMUTABLE)->setNotnull(true);
+		$table->setPrimaryKey(['id']);
+		$table->addIndex(['queue', 'label']);
+
+		return $table;
 	}
 
 	// --- publikování ---------------------------------------------------------------------------

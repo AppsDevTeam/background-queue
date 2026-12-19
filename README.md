@@ -59,7 +59,16 @@ $backgroundQueue = new \ADT\BackgroundQueue\BackgroundQueue([
 ]);
 ```
 
-Potřebné databázové schéma se vytvoři při prvním použití fronty automaticky a také se automaticky aktualizuje, je-li třeba.
+Tabulku jobů (a u `Broker\Dbal` řídicí tabulku `<tableName>_control`) definuje knihovna, projekt ji nemapuje ani needituje:
+
+- **Projekt s Doctrine ORM a migracemi:** zaregistrujte `ADT\BackgroundQueue\Doctrine\SchemaSubscriber` do event manageru ORM (adt/background-queue-nette to dělá sám). Tabulky fronty pak patří do schématu entit, `migrations:diff` vygeneruje jejich vznik i každou změnu po aktualizaci knihovny jako běžnou migraci a deploy ji ukáže v plánu migrací. Entita namapovaná na tabulku fronty generování schématu shodí. Fronta v jiné databázi než entity (`connection`) se do schématu nepřidá.
+- **Projekt bez migrací:** po každé aktualizaci knihovny spusťte `background-queue:update-schema` - tabulku založí nebo dorovná.
+
+```php
+$entityManager->getEventManager()->addEventSubscriber(
+	new \ADT\BackgroundQueue\Doctrine\SchemaSubscriber($backgroundQueue, withControlTable: $dbalBroker)
+);
+```
 
 ### 1.3 Broker (optional)
 
@@ -266,7 +275,7 @@ Ve všech ostatních případech se záznam uloží jako úspěšně dokončený
 
 `background-queue:shutdown-consumers NUMBER [QUEUE] [-l LABEL1,LABEL2,...]` Funguje stejně jako `reload-consumers` (stejné cílení přes QUEUE a `-l`), ale místo restartu konzumery **řízeně zastaví** - dojedou rozdělaný job, další si nevezmou a ukončí se exit kódem určeným k tomu, aby je supervisor už znovu nenastartoval (viz sekce [Řízené zastavení](#62-řízené-zastavení-nice-shutdown)).
 
-`background-queue:update-schema` Aktualizuje databázové schéma, pokud je potřeba.
+`background-queue:update-schema` Založí nebo dorovná tabulku jobů - pro projekty bez Doctrine migrací (viz 1.2).
 
 Všechny commandy jsou chráněny proti vícenásobnému spuštění.
 
@@ -546,5 +555,7 @@ DELETE FROM background_job WHERE callback_name = '_processWaitingJobs';
 ```
 
 Dokud tam zůstanou, nic se nerozbije - jen se do logu můžou dostat chyby `Callback "_processWaitingJobs" does not exist.` ze starých zpráv v brokeru.
+
+**Tabulky fronty v Doctrine migracích (`SchemaSubscriber`).** Projekt s migracemi, který dosud tabulku vylučoval z `migrations:diff` (filtr) a spouštěl `update-schema`, filtr odebere a vygeneruje migraci - ta dorovná tabulku na aktuální verzi knihovny (prázdná, pokud update-schema už běžel). `update-schema` pak z deploye vyhoďte, změny tabulky chodí migracemi. Projekt bez filtru uvidí tabulku fronty v `migrations:diff` poprvé po aktualizaci.
 
 **Retence dokončených jobů a mazání parametrů (`finishedJobRetention`, `clearParametersOnFinish`).** Nové volby jsou ve výchozím stavu vypnuté, chování se po aktualizaci nemění (proč viz 2.6). Mění se jen schéma: index na `state` nahradil složený index `(state, finished_at)`, který potřebuje úklid podle stáří. Spusťte po nasazení `background-queue:update-schema` (smaže starý index a založí nový). U velké tabulky nejdřív smažte staré dokončené joby (`background-queue:clear-finished N` už maže po dávkách) - založení indexu je pak rychlejší a na Galeře, kde DDL blokuje celý cluster, kratší.

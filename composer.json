@@ -27,6 +27,9 @@
         "adt/utils": "^2.14",
         "adt/command-lock": "^1.1|^2.0"
     },
+    "suggest": {
+        "doctrine/orm": "Tables of the queue in the Doctrine schema of the project (Doctrine\\SchemaSubscriber) - their changes come with migrations:diff"
+    },
     "autoload": {
         "psr-4": {
             "ADT\\BackgroundQueue\\": "src/"
@@ -39,7 +42,8 @@
         "php-amqplib/php-amqplib": "^2.8",
         "codeception/module-asserts": "^2.0",
         "adt/docker-binaries": "^3.6",
-        "codeception/assert-throws": "^1.3"
+        "codeception/assert-throws": "^1.3",
+        "doctrine/orm": "^3.3"
     },
     "autoload-dev": {
         "psr-4": {

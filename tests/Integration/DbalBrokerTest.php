@@ -11,6 +11,7 @@ use Codeception\Test\Unit;
 use Doctrine\DBAL\Connection;
 use Doctrine\DBAL\DriverManager;
 use Tests\Support\Helper\DbalRecorder;
+use Tests\Support\Helper\ParameterObject;
 use Tests\Support\IntegrationTester;
 
 /**
@@ -45,6 +46,7 @@ class DbalBrokerTest extends Unit
 		parent::_before();
 		DbalRecorder::$processOrder = [];
 		DbalRecorder::$failOnceAttempts = [];
+		DbalRecorder::$objects = [];
 		@unlink($this->processedFile());
 	}
 
@@ -322,6 +324,35 @@ class DbalBrokerTest extends Unit
 		$this->tester->assertSame(['lost'], DbalRecorder::$processOrder);
 	}
 
+	/**
+	 * Parametry, které nejdou do JSONu, jdou přes serialize() do sloupce parameters (na PostgreSQL bytea).
+	 * Zpětná lomítka v názvu třídy i nulový bajt musí beze změny projít vložením jobu, claimem, zápisem
+	 * dočasné chyby i opětovným načtením - jako text by je PostgreSQL odmítl (invalid input syntax for type bytea).
+	 *
+	 * @dataProvider driverProvider
+	 */
+	public function testSerializedParametersRoundTrip(string $driver)
+	{
+		[$bq, $manager] = $this->setUpQueue($driver);
+		$object = new ParameterObject("back\\slash\0null");
+
+		$id = $this->publish($bq, $manager, 'recordObjectFailOnce', [$object]);
+		$this->tester->assertNull(
+			$manager->getConnection()->fetchOne('SELECT parameters_json FROM ' . self::TABLE . ' WHERE id = ?', [$id]),
+			'Parametry s objektem se musí uložit přes serialize(), ne do JSONu.'
+		);
+
+		$consumer = new Consumer($manager, $bq);
+		$consumer->consume(self::QUEUE, [10]);
+		$this->tester->assertSame(BackgroundJob::STATE_TEMPORARILY_FAILED, $this->state($manager, $id));
+
+		$manager->getConnection()->executeStatement('UPDATE ' . self::TABLE . ' SET postponed_by = NULL WHERE id = ?', [$id]);
+		$consumer->consume(self::QUEUE, [10]);
+
+		$this->tester->assertSame(BackgroundJob::STATE_FINISHED, $this->state($manager, $id));
+		$this->tester->assertEquals([$object, $object], DbalRecorder::$objects);
+	}
+
 	// --- pomocné ---------------------------------------------------------------------------------
 
 	/**
@@ -340,7 +371,9 @@ class DbalBrokerTest extends Unit
 				'record' => [new DbalRecorder(), 'record'],
 				'fail' => [new DbalRecorder(), 'fail'],
 				'failOnce' => [new DbalRecorder(), 'failOnce'],
+				'recordObjectFailOnce' => [new DbalRecorder(), 'recordObjectFailOnce'],
 			],
+			'allowedParameterClasses' => [ParameterObject::class],
 			'queue' => self::QUEUE,
 			'priorities' => [10, 20],
 			'tempDir' => $_ENV['PROJECT_TMP_FOLDER'],

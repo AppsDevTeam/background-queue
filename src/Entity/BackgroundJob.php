@@ -8,6 +8,7 @@ use ADT\Utils\Utils;
 use DateTime;
 use DateTimeImmutable;
 use DateTimeInterface;
+use Doctrine\DBAL\ParameterType;
 use Exception;
 use Nette\Utils\Json;
 use Nette\Utils\JsonException;
@@ -160,8 +161,6 @@ final class BackgroundJob
 				return Utils::getDateTimeFromArray($value, true);
 			}, Json::decode($this->parametersJson, forceArrays: true));
 		}
-
-		$this->parameters = is_resource($this->parameters) ? stream_get_contents($this->parameters) : $this->parameters;
 
 		if (!is_null($this->parameters)) {
 			// Obsahu tabulky nelze věřit (DB účet sdílí i jiné služby), takže unserialize nesmí vyrobit
@@ -347,7 +346,8 @@ final class BackgroundJob
 		$entity->queue = $values['queue'];
 		$entity->priority = $values['priority'];
 		$entity->callbackName = $values['callback_name'];
-		$entity->parameters = $values['parameters'];
+		// PDO pgsql vrací bytea jako stream
+		$entity->parameters = is_resource($values['parameters']) ? stream_get_contents($values['parameters']) : $values['parameters'];
 		$entity->parametersJson = $values['parameters_json'];
 		$entity->state = $values['state'];
 		$entity->createdAt = new DateTimeImmutable($values['created_at']);
@@ -395,6 +395,20 @@ final class BackgroundJob
 			'metadata' => $this->metadata,
 			'memory' => $this->memory,
 			'updated_at' => $this->updatedAt->format('Y-m-d H:i:s')
+		];
+	}
+
+	/**
+	 * Typy pro vazbu hodnot z getDatabaseValues(); sloupce, které tu nejsou, se vážou jako řetězec.
+	 *
+	 * @return array<string, ParameterType>
+	 */
+	public static function getDatabaseTypes(): array
+	{
+		// Výstup serialize() (zpětná lomítka v názvech tříd, nulové bajty) by PostgreSQL
+		// v textové vazbě četl jako escape sekvence bytea a odmítl ho.
+		return [
+			'parameters' => ParameterType::LARGE_OBJECT,
 		];
 	}
 

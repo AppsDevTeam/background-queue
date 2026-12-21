@@ -17,6 +17,7 @@ use Doctrine\DBAL\ArrayParameterType;
 use Doctrine\DBAL\Connection;
 use Doctrine\DBAL\DriverManager;
 use Doctrine\DBAL\Exception\DeadlockException;
+use Doctrine\DBAL\ParameterType;
 use Doctrine\DBAL\Platforms\PostgreSQLPlatform;
 use Doctrine\DBAL\Query\QueryBuilder;
 use Doctrine\DBAL\Schema\AbstractSchemaManager;
@@ -1463,7 +1464,7 @@ class BackgroundQueue
 			return $this->claimForProcessing($entity);
 		}
 
-		$this->connection->update($this->config['tableName'], $entity->getDatabaseValues(), ['id' => $entity->getId()]);
+		$this->connection->update($this->config['tableName'], $entity->getDatabaseValues(), ['id' => $entity->getId()], BackgroundJob::getDatabaseTypes());
 
 		return true;
 	}
@@ -1483,10 +1484,7 @@ class BackgroundQueue
 			->setParameter('__id', $entity->getId())
 			->setParameter('__states', array_values(BackgroundJob::READY_TO_PROCESS_STATES), ArrayParameterType::INTEGER);
 
-		foreach ($entity->getDatabaseValues() as $column => $value) {
-			$qb->set($column, ':' . $column)
-				->setParameter($column, $value);
-		}
+		$this->setEntityValues($qb, $entity);
 
 		// Podmínka na stav dělá z opakování bezpečnou operaci: claim buď zabere jednou, nebo vůbec.
 		return $this->executeWithDeadlockRetry($qb) > 0;
@@ -1520,12 +1518,18 @@ class BackgroundQueue
 			->setParameter('__state', BackgroundJob::STATE_PROCESSING)
 			->setParameter('__updatedAt', $stalledSince);
 
-		foreach ($entity->getDatabaseValues() as $column => $value) {
-			$qb->set($column, ':' . $column)
-				->setParameter($column, $value);
-		}
+		$this->setEntityValues($qb, $entity);
 
 		return $qb->executeStatement() > 0;
+	}
+
+	private function setEntityValues(QueryBuilder $qb, BackgroundJob $entity): void
+	{
+		$types = BackgroundJob::getDatabaseTypes();
+		foreach ($entity->getDatabaseValues() as $column => $value) {
+			$qb->set($column, ':' . $column)
+				->setParameter($column, $value, $types[$column] ?? ParameterType::STRING);
+		}
 	}
 
 	/**
@@ -1961,14 +1965,17 @@ class BackgroundQueue
 
 		$columns = array_keys($entities[0]->getDatabaseValues());
 		$setOne = array_fill(0, count($columns), '?');
+		$columnTypes = BackgroundJob::getDatabaseTypes();
 		$set = [];
 		$values = [];
+		$types = [];
 		foreach ($entities as $entity) {
 			if (! $entity instanceof BackgroundJob) {
 				throw new InvalidArgumentException("All entities have to be instance of ADT\BackgroundQueue\Entity\BackgroundJob. There are " . get_class($entity) . ".");
 			}
-			foreach ($entity->getDatabaseValues() as $value) {
+			foreach ($entity->getDatabaseValues() as $column => $value) {
 				$values[] = $value;
+				$types[] = $columnTypes[$column] ?? ParameterType::STRING;
 			}
 			$set[] = '(' . implode(', ', $setOne) . ')';
 		}
@@ -1977,7 +1984,7 @@ class BackgroundQueue
 		$setToSql = implode(', ', $set);
 		$sql = "INSERT INTO $table ($columnsToSql) VALUES $setToSql";
 
-		$this->connection->executeStatement($sql, $values);
+		$this->connection->executeStatement($sql, $values, $types);
 	}
 
 	/**

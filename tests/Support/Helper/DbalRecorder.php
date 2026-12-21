@@ -43,4 +43,18 @@ class DbalRecorder
 		}
 		$this->record($mark);
 	}
+
+	/** @var ParameterObject[] objekty, které dostal recordObjectFailOnce(), po bězích */
+	public static array $objects = [];
+
+	/**
+	 * Jako failOnce(), jen s objektem v parametrech (ty se ukládají přes serialize()).
+	 */
+	public function recordObjectFailOnce(ParameterObject $object): void
+	{
+		self::$objects[] = $object;
+		if (count(self::$objects) === 1) {
+			throw new TemporaryErrorException('first attempt fails');
+		}
+	}
 }

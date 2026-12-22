@@ -121,7 +121,7 @@ nejstarší job nejvyšší priority ve `READY_TO_PROCESS_STATES` s uplynulým o
 exkluzivita jako jedna zpráva v RabbitMQ. Pak už jen `processJob()`. Konzumer umřelý mezi převzetím a
 claimem = ztracená zpráva (`republishLostMessages()` ji po `lostMessageTimeout` publikuje znovu). Řídicí
 zprávy (`DIE`/`SHUTDOWN`, s labelem nebo sdílené) jsou řádky v `<tableName>_control`, braly se podmíněným
-DELETE; sémantika cílení stejná jako u AMQP (konzumer s labelem čte jen své). Čekání: `pgsqlGetNotify()`
+DELETE; sémantika cílení stejná jako u AMQP (konzumer s labelem čte jen své). Čekání: `Pdo\Pgsql::getNotify()` (PHP 8.4+, na starších `PDO::pgsqlGetNotify()`, od PHP 8.5 deprecated)
 na PostgreSQL, `usleep(pollInterval)` jinde. Spadlé spojení (`ConnectionException`, na PostgreSQL i `PDOException` z čekání na NOTIFY) konzumer zahodí a po 5 s
 zkusí znovu; jiné výjimky ho shodí. Label validuje tatáž pravidla jako u AMQP (`PhpAmqpLib\Manager::validateLabel`). Sloupec je na PostgreSQL boolean, proto se v SQL píše `TRUE`/`FALSE`.
 Testy `DbalBrokerTest` běží nad oběma DB (`driverProvider`, PostgreSQL jen s `PROJECT_PG_HOST`), konzumer

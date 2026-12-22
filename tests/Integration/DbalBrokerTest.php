@@ -353,6 +353,46 @@ class DbalBrokerTest extends Unit
 		$this->tester->assertEquals([$object, $object], DbalRecorder::$objects);
 	}
 
+	/**
+	 * Čekání na NOTIFY bez deprecation: PDO::pgsqlGetNotify() je od PHP 8.5 deprecated a konzumer by ji
+	 * zapisoval do logu při každém čekání. Notifikace z jiného spojení probudí hned, drainNotifications()
+	 * nahromaděné notifikace zahodí.
+	 */
+	public function testWaitForWakeupOnPostgresWithoutDeprecation()
+	{
+		if (empty($_ENV['PROJECT_PG_HOST'])) {
+			$this->markTestSkipped('PostgreSQL není nastavený (PROJECT_PG_HOST).');
+		}
+
+		$manager = new Manager($this->rawConnection('pgsql'), self::TABLE);
+		$sender = $this->rawConnection('pgsql');
+		$notify = fn() => $sender->executeStatement('SELECT pg_notify(?, ?)', [$manager->getChannel(), self::QUEUE]);
+
+		$errorReporting = error_reporting(E_ALL);
+		set_error_handler(function (int $severity, string $message, string $file, int $line): bool {
+			throw new \ErrorException($message, 0, $severity, $file, $line);
+		});
+		try {
+			$manager->waitForWakeup(10);
+
+			$notify();
+			$start = microtime(true);
+			$manager->waitForWakeup(5000);
+			$this->tester->assertLessThan(2.0, microtime(true) - $start, 'Notifikace konzumera neprobudila.');
+
+			$notify();
+			$notify();
+			usleep(200_000);
+			$manager->drainNotifications();
+			$start = microtime(true);
+			$manager->waitForWakeup(300);
+			$this->tester->assertGreaterThanOrEqual(0.25, microtime(true) - $start, 'drainNotifications() notifikace nezahodil.');
+		} finally {
+			restore_error_handler();
+			error_reporting($errorReporting);
+		}
+	}
+
 	// --- pomocné ---------------------------------------------------------------------------------
 
 	/**

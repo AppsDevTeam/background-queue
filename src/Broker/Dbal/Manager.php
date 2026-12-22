@@ -332,9 +332,9 @@ class Manager
 			return;
 		}
 
-		// pgsqlGetNotify vrátí false po timeoutu; další notifikace, které už mezitím leží ve frontě
-		// spojení, vyzvedne až příští volání - konzumer po každém probuzení stejně zkouší vzít job
-		$pdo->pgsqlGetNotify(PDO::FETCH_ASSOC, $timeoutMs);
+		// vrátí false po timeoutu; další notifikace, které už mezitím leží ve frontě spojení, vyzvedne
+		// až příští volání - konzumer po každém probuzení stejně zkouší vzít job
+		$this->getNotify($pdo, $timeoutMs);
 	}
 
 	/**
@@ -348,12 +348,25 @@ class Manager
 		}
 		$pdo = $this->getConnection()->getNativeConnection();
 		if ($pdo instanceof PDO) {
-			while ($pdo->pgsqlGetNotify(PDO::FETCH_ASSOC, 0)) {
+			while ($this->getNotify($pdo, 0)) {
 			}
 		}
 	}
 
 	// --- interní -------------------------------------------------------------------------------
+
+	/**
+	 * PDO::pgsqlGetNotify() je od PHP 8.5 deprecated. Pdo\Pgsql (PHP 8.4+) vytváří DBAL od 4.2
+	 * přes PDO::connect(); starší PHP dostane obecné PDO.
+	 */
+	private function getNotify(PDO $pdo, int $timeoutMs): array|false
+	{
+		if ($pdo instanceof \Pdo\Pgsql) {
+			return $pdo->getNotify(PDO::FETCH_ASSOC, $timeoutMs);
+		}
+
+		return $pdo->pgsqlGetNotify(PDO::FETCH_ASSOC, $timeoutMs);
+	}
 
 	/**
 	 * @throws DbalException

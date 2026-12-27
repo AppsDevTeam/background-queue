@@ -17,6 +17,7 @@ use Doctrine\ORM\Mapping\Driver\AttributeDriver;
 use Doctrine\ORM\Tools\Event\GenerateSchemaEventArgs;
 use Doctrine\ORM\Tools\SchemaTool;
 use LogicException;
+use Tests\Support\Helper\QueueTable;
 use Tests\Support\IntegrationTester;
 
 class SchemaSubscriberTest extends Unit
@@ -40,14 +41,15 @@ class SchemaSubscriberTest extends Unit
 	}
 
 	/**
-	 * Tabulka založená přes update-schema se musí shodovat se schématem pro migrace, jinak by první
-	 * migrations:diff po zapnutí subscriberu měnil tabulku, která je v pořádku.
+	 * Tabulka z migrace se musí po načtení z databáze shodovat s definicí, jinak by ji každý další
+	 * migrations:diff měnil znovu.
 	 */
-	public function testOrmSchemaMatchesUpdateSchema()
+	public function testOrmSchemaMatchesCreatedTable()
 	{
 		$connection = self::connection();
+		$connection->executeStatement('DROP TABLE IF EXISTS ' . $_ENV['PROJECT_DB_TABLENAME']);
 		$backgroundQueue = self::backgroundQueue($connection);
-		$backgroundQueue->updateSchema();
+		QueueTable::create($connection, $backgroundQueue);
 
 		$schemaManager = $connection->createSchemaManager();
 		$diff = $schemaManager->createComparator()->compareTables(

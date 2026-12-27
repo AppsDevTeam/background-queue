@@ -27,6 +27,9 @@
         "adt/utils": "^2.14",
         "adt/command-lock": "^1.1|^2.0"
     },
+    "conflict": {
+        "adt/background-queue-nette": "<3.8"
+    },
     "suggest": {
         "doctrine/orm": "Tables of the queue in the Doctrine schema of the project (Doctrine\\SchemaSubscriber) - their changes come with migrations:diff"
     },

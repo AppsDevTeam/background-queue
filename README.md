@@ -87,8 +87,9 @@ konzumera, 0 = konzumer si ho vzal), konzumer si job bere podmíněným UPDATE p
 takže ho dostane právě jeden. Priorita i odklad se čtou z řádku (žádné prioritní ani TTL fronty), řídicí
 zprávy pro `reload-consumers` / `shutdown-consumers` leží v tabulce `<tableName>_control` (založí se sama).
 Probouzení konzumerů: na PostgreSQL `LISTEN`/`NOTIFY` (reakce hned), na MySQL polling po `pollInterval` ms
-(default 1000). Vše ostatní (claim, `serialGroup`, opakování, ztracené zprávy, leader clusteru, labely,
-nice shutdown, `--jobs`, `--priorities`) funguje stejně jako s RabbitMQ.
+(default 1000). Na PostgreSQL se konzumer po `pollInterval` bez notifikace zeptá také: najde tím odložené joby,
+na které žádná notifikace nepřijde, a pozná mrtvé spojení. Vše ostatní (claim, `serialGroup`, opakování,
+ztracené zprávy, leader clusteru, labely, nice shutdown, `--jobs`, `--priorities`) funguje stejně jako s RabbitMQ.
 
 ```php
 // $connection = DBAL connection aplikace (totéž, co dostává fronta) - broker si z něj vezme jen

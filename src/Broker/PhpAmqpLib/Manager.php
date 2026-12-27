@@ -50,8 +50,9 @@ class Manager
 	private function getConnection(): AMQPStreamConnection
 	{
 		if (!$this->connection) {
-			$this->connection = new AMQPStreamConnection($this->connectionParams['host'], $this->connectionParams['port'] ?? 5672, $this->connectionParams['user'], $this->connectionParams['password'], $this->connectionParams['vhost'] ?? '/');
-			$this->enableKeepalive($this->connection);
+			$connection = new AMQPStreamConnection($this->connectionParams['host'], $this->connectionParams['port'] ?? 5672, $this->connectionParams['user'], $this->connectionParams['password'], $this->connectionParams['vhost'] ?? '/');
+			$this->enableKeepalive($connection);
+			$this->connection = $connection;
 		}
 
 		return $this->connection;

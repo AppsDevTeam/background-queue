@@ -168,6 +168,8 @@ $backgroundQueue = new \ADT\BackgroundQueue\BackgroundQueue([
 ]);
 ```
 
+Spojení má zapnuté TCP keepalive: když zanikne bez rozloučení (restart RabbitMQ za NATem, výpadek sítě), konzument to do dvou minut pozná, skončí výjimkou a supervisor ho spustí znovu. Bez toho by čekal na mrtvém spojení navždy. Program v supervisoru proto musí mít `autorestart` (viz [Řízené zastavení](#62-řízené-zastavení-nice-shutdown)).
+
 
 ## 2 Použití
 

@@ -13,6 +13,17 @@ class Manager
 	const QUEUE_TOP_PRIORITY = 0;
 	const QUEUE_NAME_PARTS_DELIMITER = '_';
 
+	// Mrtvé spojení se pozná do 60 + 4 * 15 = 120 sekund, stejně dlouho se čeká na potvrzení odeslaných dat
+	private const KEEPALIVE_IDLE = 60;
+	private const KEEPALIVE_INTERVAL = 15;
+	private const KEEPALIVE_PROBES = 4;
+	private const USER_TIMEOUT_MS = 120_000;
+
+	private const TCP_KEEPIDLE = 4;
+	private const TCP_KEEPINTVL = 5;
+	private const TCP_KEEPCNT = 6;
+	private const TCP_USER_TIMEOUT = 18;
+
 	private array $connectionParams;
 	private array $queueParams;
 	private array $queueArguments;
@@ -39,10 +50,38 @@ class Manager
 	private function getConnection(): AMQPStreamConnection
 	{
 		if (!$this->connection) {
-			$this->connection = new AMQPStreamConnection($this->connectionParams['host'], $this->connectionParams['port'] ?? 5672, $this->connectionParams['user'], $this->connectionParams['password'], $this->connectionParams['vhost'] ?? '/');
+			$connection = new AMQPStreamConnection($this->connectionParams['host'], $this->connectionParams['port'] ?? 5672, $this->connectionParams['user'], $this->connectionParams['password'], $this->connectionParams['vhost'] ?? '/');
+			$this->enableKeepalive($connection);
+			$this->connection = $connection;
 		}
 
 		return $this->connection;
+	}
+
+	/**
+	 * Konzument čeká na zprávu bez časového limitu. Když spojení zanikne bez rozloučení (restart brokeru za NATem,
+	 * výpadek sítě), nic se nedozví a visel by navždy: proces běží, joby nikdo nebere. Jádro proto spojení samo
+	 * prověřuje a mrtvé zavře, konzument skončí výjimkou a supervisor ho spustí znovu.
+	 * AMQP heartbeat použít nejde: během dlouhého jobu by ho neměl kdo posílat a broker by živé spojení zavřel.
+	 */
+	private function enableKeepalive(AMQPStreamConnection $connection): void
+	{
+		$stream = $connection->getIO()?->getSocket();
+		if (!is_resource($stream) || !($socket = socket_import_stream($stream))) {
+			throw new Exception('Cannot get the socket of the RabbitMQ connection to enable TCP keepalive.');
+		}
+
+		socket_set_option($socket, SOL_SOCKET, SO_KEEPALIVE, 1);
+
+		// Výchozí hodnota Linuxu je první kontrola až po dvou hodinách. Čísla voleb: konstanty nejsou v každém PHP.
+		if (PHP_OS_FAMILY === 'Linux') {
+			socket_set_option($socket, SOL_TCP, self::TCP_KEEPIDLE, self::KEEPALIVE_IDLE);
+			socket_set_option($socket, SOL_TCP, self::TCP_KEEPINTVL, self::KEEPALIVE_INTERVAL);
+			socket_set_option($socket, SOL_TCP, self::TCP_KEEPCNT, self::KEEPALIVE_PROBES);
+			// Dokud socket čeká na potvrzení odeslaných dat, jádro keepalive kontroly neposílá a jen opakuje odeslání
+			// (ve výchozím stavu asi 15 minut)
+			socket_set_option($socket, SOL_TCP, self::TCP_USER_TIMEOUT, self::USER_TIMEOUT_MS);
+		}
 	}
 
 	/**

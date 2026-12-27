@@ -18,6 +18,20 @@ class UpdateSchemaCommand extends Command
 	}
 
 	/**
+	 * Zámek zvlášť pro každou databázi: příkaz s obsazeným zámkem končí úspěchem bez práce, takže při souběžné
+	 * přípravě více databází (části testů) by druhá zůstala bez tabulky.
+	 *
+	 * @throws Exception
+	 */
+	protected function execute(InputInterface $input, OutputInterface $output): int
+	{
+		$config = $this->backgroundQueue->getConfig();
+		$this->setIdentifier($this->getName() . '-' . $config['connection']->getDatabase() . '-' . $config['tableName']);
+
+		return parent::execute($input, $output);
+	}
+
+	/**
 	 * @throws SchemaException
 	 * @throws Exception
 	 * @throws \Doctrine\DBAL\Exception

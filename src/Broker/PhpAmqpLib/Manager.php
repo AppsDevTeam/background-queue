@@ -13,14 +13,16 @@ class Manager
 	const QUEUE_TOP_PRIORITY = 0;
 	const QUEUE_NAME_PARTS_DELIMITER = '_';
 
-	// Mrtvé spojení se pozná do 60 + 4 * 15 = 120 sekund
+	// Mrtvé spojení se pozná do 60 + 4 * 15 = 120 sekund, stejně dlouho se čeká na potvrzení odeslaných dat
 	private const KEEPALIVE_IDLE = 60;
 	private const KEEPALIVE_INTERVAL = 15;
 	private const KEEPALIVE_PROBES = 4;
+	private const USER_TIMEOUT_MS = 120_000;
 
 	private const TCP_KEEPIDLE = 4;
 	private const TCP_KEEPINTVL = 5;
 	private const TCP_KEEPCNT = 6;
+	private const TCP_USER_TIMEOUT = 18;
 
 	private array $connectionParams;
 	private array $queueParams;
@@ -65,7 +67,7 @@ class Manager
 	{
 		$stream = $connection->getIO()?->getSocket();
 		if (!is_resource($stream) || !($socket = socket_import_stream($stream))) {
-			return;
+			throw new Exception('Cannot get the socket of the RabbitMQ connection to enable TCP keepalive.');
 		}
 
 		socket_set_option($socket, SOL_SOCKET, SO_KEEPALIVE, 1);
@@ -75,6 +77,9 @@ class Manager
 			socket_set_option($socket, SOL_TCP, self::TCP_KEEPIDLE, self::KEEPALIVE_IDLE);
 			socket_set_option($socket, SOL_TCP, self::TCP_KEEPINTVL, self::KEEPALIVE_INTERVAL);
 			socket_set_option($socket, SOL_TCP, self::TCP_KEEPCNT, self::KEEPALIVE_PROBES);
+			// Dokud socket čeká na potvrzení odeslaných dat, jádro keepalive kontroly neposílá a jen opakuje odeslání
+			// (ve výchozím stavu asi 15 minut)
+			socket_set_option($socket, SOL_TCP, self::TCP_USER_TIMEOUT, self::USER_TIMEOUT_MS);
 		}
 	}
 

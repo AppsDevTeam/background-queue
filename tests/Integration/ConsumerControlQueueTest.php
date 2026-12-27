@@ -193,6 +193,21 @@ class ConsumerControlQueueTest extends Unit
 		$manager->closeConnection();
 	}
 
+	/**
+	 * Bez keepalive konzument po zániku spojení bez rozloučení visí navždy a fronta zůstane bez příjemce.
+	 */
+	public function testConnectionDetectsDeadPeer()
+	{
+		$connection = $this->getManager()->getChannel()->getConnection();
+		$socket = socket_import_stream($connection->getIO()->getSocket());
+
+		$this->tester->assertNotSame(0, socket_get_option($socket, SOL_SOCKET, SO_KEEPALIVE));
+		// Linux: TCP_KEEPIDLE, TCP_KEEPINTVL a TCP_KEEPCNT - mrtvé spojení se pozná do dvou minut
+		$this->tester->assertSame(120, socket_get_option($socket, SOL_TCP, 4) + socket_get_option($socket, SOL_TCP, 5) * socket_get_option($socket, SOL_TCP, 6));
+		// TCP_USER_TIMEOUT: totéž, když do mrtvého spojení ještě odešla data
+		$this->tester->assertSame(120_000, socket_get_option($socket, SOL_TCP, 18));
+	}
+
 	private function createLeaderFile(string $content): string
 	{
 		$file = tempnam(sys_get_temp_dir(), 'bq-leader-');
@@ -335,19 +350,6 @@ class ConsumerControlQueueTest extends Unit
 			proc_terminate($worker['process'], 9);
 		}
 		proc_close($worker['process']);
-	}
-
-	/**
-	 * Bez keepalive konzument po zániku spojení bez rozloučení visí navždy a fronta zůstane bez příjemce.
-	 */
-	public function testConnectionDetectsDeadPeer()
-	{
-		$connection = $this->getManager()->getChannel()->getConnection();
-		$socket = socket_import_stream($connection->getIO()->getSocket());
-
-		$this->tester->assertNotSame(0, socket_get_option($socket, SOL_SOCKET, SO_KEEPALIVE));
-		// Linux: TCP_KEEPIDLE, TCP_KEEPINTVL a TCP_KEEPCNT - mrtvé spojení se pozná do dvou minut
-		$this->tester->assertSame(120, socket_get_option($socket, SOL_TCP, 4) + socket_get_option($socket, SOL_TCP, 5) * socket_get_option($socket, SOL_TCP, 6));
 	}
 
 	private function getManager(): Manager

@@ -1585,16 +1585,6 @@ class BackgroundQueue
 	/**
 	 * @throws \Doctrine\DBAL\Exception
 	 */
-	private function executeStatement(string $sql): void
-	{
-		method_exists($this->connection, 'executeStatement')
-			? $this->connection->executeStatement($sql)
-			: $this->connection->exec($sql);
-	}
-
-	/**
-	 * @throws \Doctrine\DBAL\Exception
-	 */
 	private function fetchAllAssociative(string $sql, array $parameters): array
 	{
 		return method_exists($this->connection, 'fetchAllAssociative')

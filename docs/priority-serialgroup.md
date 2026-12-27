@@ -356,7 +356,7 @@ přepracovává.
 
 **a) `getPreviousUnfinishedJobId` (hot path - volá se pro každý zpracovávaný job).**
 Přidané podmínky (`priority`, `PROCESSING`) jsou jen residual filtry na řádcích, které už
-vybral index `state` (`updateSchema()` zakládá indexy na `id`, `identifier`, `state`).
+vybral index `state` (tabulka má indexy na `id`, `identifier`, `state`).
 Dotaz je navíc omezen na jednu `serial_group` a stačí mu existence prvního předchůdce, proto
 má `LIMIT 1` a vrací max jeden řádek. Žádný nový index nepotřebuje.
 

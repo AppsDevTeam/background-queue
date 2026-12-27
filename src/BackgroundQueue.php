@@ -20,7 +20,6 @@ use Doctrine\DBAL\Exception\DeadlockException;
 use Doctrine\DBAL\ParameterType;
 use Doctrine\DBAL\Platforms\PostgreSQLPlatform;
 use Doctrine\DBAL\Query\QueryBuilder;
-use Doctrine\DBAL\Schema\AbstractSchemaManager;
 use Doctrine\DBAL\Schema\Schema;
 use Doctrine\DBAL\Schema\SchemaException;
 use Doctrine\DBAL\Schema\Table;
@@ -884,7 +883,7 @@ class BackgroundQueue
 	}
 
 	/**
-	 * Definice tabulky jobů - jediná, bere ji update-schema i Doctrine migrace projektu (Doctrine\SchemaSubscriber).
+	 * Definice tabulky jobů - jediná, do migrací projektu ji dává Doctrine\SchemaSubscriber.
 	 *
 	 * @throws SchemaException
 	 */
@@ -950,29 +949,6 @@ class BackgroundQueue
 		}
 
 		return true;
-	}
-
-	/**
-	 * @throws \Doctrine\DBAL\Exception
-	 * @throws SchemaException*
-	 * @throws Exception
-	 * @internal
-	 */
-	public function updateSchema(): void
-	{
-		$schema = new Schema([], [], $this->createSchemaManager()->createSchemaConfig());
-		$table = $this->addTableToSchema($schema);
-
-		$schemaManager = $this->createSchemaManager();
-		if ($schemaManager->tablesExist([$this->config['tableName']])) {
-			$tableDiff = $schemaManager->createComparator()->compareTables($this->createSchemaManager()->introspectTable($this->config['tableName']), $table);
-			$sqls = $this->connection->getDatabasePlatform()->getAlterTableSQL($tableDiff);
-		} else {
-			$sqls = $this->connection->getDatabasePlatform()->getCreateTableSQL($table);
-		}
-		foreach ($sqls as $sql) {
-			$this->executeStatement($sql);
-		}
 	}
 
 	public function dieIfNecessary(): void
@@ -1604,16 +1580,6 @@ class BackgroundQueue
 	private function deleteJob(int $id): void
 	{
 		$this->connection->delete($this->config['tableName'], ['id' => $id]);
-	}
-
-	/**
-	 * @throws \Doctrine\DBAL\Exception
-	 */
-	private function createSchemaManager(): AbstractSchemaManager
-	{
-		return method_exists($this->connection, 'createSchemaManager')
-			? $this->connection->createSchemaManager()
-			: $this->connection->getSchemaManager();
 	}
 
 	/**

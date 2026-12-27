@@ -12,6 +12,7 @@ use Doctrine\DBAL\Connection;
 use Doctrine\DBAL\DriverManager;
 use Tests\Support\Helper\DbalRecorder;
 use Tests\Support\Helper\ParameterObject;
+use Tests\Support\Helper\QueueTable;
 use Tests\Support\IntegrationTester;
 
 /**
@@ -423,7 +424,7 @@ class DbalBrokerTest extends Unit
 			'producer' => new Producer($manager),
 			'leaderFile' => null,
 		]);
-		$bq->updateSchema();
+		QueueTable::create($connection, $bq);
 
 		return [$bq, $manager];
 	}

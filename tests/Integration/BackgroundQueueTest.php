@@ -20,6 +20,7 @@ use Doctrine\DBAL\DriverManager;
 use Doctrine\DBAL\Exception\DeadlockException;
 use Exception;
 use Tests\Support\Helper\Producer;
+use Tests\Support\Helper\QueueTable;
 use Tests\Support\IntegrationTester;
 use ReflectionException;
 use Throwable;
@@ -1824,31 +1825,6 @@ class BackgroundQueueTest extends Unit
 		$this->tester->assertEquals(0, self::countJobs(), 'clear-finished smaže všechny dávky');
 	}
 
-	/**
-	 * Index na state se nahradil složeným (state, finished_at); update-schema existující tabulku převede.
-	 *
-	 * @throws Exception
-	 */
-	public function testUpdateSchemaReplacesStateIndex()
-	{
-		$backgroundQueue = self::getBackgroundQueue();
-		$table = $_ENV['PROJECT_DB_TABLENAME'];
-		$connection = self::rawConnection();
-
-		foreach ($connection->createSchemaManager()->listTableIndexes($table) as $index) {
-			if ($index->getColumns() === ['state', 'finished_at']) {
-				$connection->executeStatement('DROP INDEX ' . $index->getName() . ' ON ' . $table);
-			}
-		}
-		$connection->executeStatement('CREATE INDEX IDX_legacy_state ON ' . $table . ' (state)');
-
-		$backgroundQueue->updateSchema();
-
-		$indexColumns = array_map(fn($index) => $index->getColumns(), array_values($connection->createSchemaManager()->listTableIndexes($table)));
-		$this->tester->assertContains(['state', 'finished_at'], $indexColumns);
-		$this->tester->assertNotContains(['state'], $indexColumns);
-	}
-
 	private static function insertFinishedJobs(int $count, DateTimeImmutable $finishedAt): void
 	{
 		$connection = self::rawConnection();
@@ -1954,7 +1930,7 @@ class BackgroundQueueTest extends Unit
 				}
 			}
 		]);
-		$bq->updateSchema();
+		QueueTable::create(self::rawConnection(), $bq);
 		return $bq;
 	}
 

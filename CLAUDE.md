@@ -91,7 +91,7 @@ Pozn. k pojmu „nedokončeno": `getPreviousUnfinishedJobId()` bere jako blokuj�
 
 ### Schéma tabulek fronty
 
-Definici tabulky jobů drží jen `addTableToSchema()`, řídicí tabulku Dbal brokeru `Broker\Dbal\Manager::addControlTableToSchema()`. Do projektu se dostanou dvěma cestami: `Doctrine\SchemaSubscriber` (`postGenerateSchema` ORM) je přidá do schématu entit, takže změny chodí migracemi projektu (`migrations:diff`, schválení v plánu deploye) a entita na stejnou tabulku schéma shodí; projekty bez migrací pouštějí `updateSchema()` (command `update-schema`). Sama se nevolá; jen řídicí tabulku zakládá Dbal broker při prvním použití (`ensureSchema()`). `testOrmSchemaMatchesUpdateSchema` hlídá, že obě cesty dávají totéž schéma.
+Definici tabulky jobů drží jen `addTableToSchema()`, řídicí tabulku Dbal brokeru `Broker\Dbal\Manager::addControlTableToSchema()`. Do projektu je dává `Doctrine\SchemaSubscriber` (`postGenerateSchema` ORM): přidá je do schématu entit, takže změny chodí migracemi projektu (`migrations:diff`, schválení v plánu deploye) a entita na stejnou tabulku schéma shodí. Knihovna sama tabulku jobů nezakládá ani nemění (command `update-schema` skončil verzí 6.3), v testech ji zakládá `Tests\Support\Helper\QueueTable`; jen řídicí tabulku zakládá Dbal broker při prvním použití (`ensureSchema()`). `testOrmSchemaMatchesCreatedTable` hlídá, že další `migrations:diff` tabulku nemění.
 
 ### Práce s connection - dvě odlišná spojení, záměrně
 
@@ -139,7 +139,7 @@ Všechny příkazy kromě `ConsumeCommand` rozšiřují lokální abstraktní `C
 - `background-queue:consume [queue] -j <jobs> -p <priorities> -l <label>` - dlouhoběžící brokerový konzumer; `-p` přijímá rozsahy jako `20-40`, `25-`, `-20`; `-l` je volitelný label pro cílený restart.
 - `background-queue:monitor` - denní monitoring (spouštět cronem o půlnoci): `reportStuckJobs()` spočítá joby v `TEMPORARILY_FAILED`, `PERMANENTLY_FAILED` a `PROCESSING` běžící déle než 24 h (tepající hung callback, na který reaper nedosáhne) a `READY`/`WAITING` nespuštěné déle než 24 h od `availableFrom` (pojistky je jen vracejí do brokera, zpracování neověří) a je-li co hlásit, pošle report do loggeru (critical při PERMANENTLY_FAILED / dlouhém PROCESSING / dlouhém READY, jinak warning).
 - `background-queue:reload-consumers <number> [queue] [-l label1,label2]` a `background-queue:shutdown-consumers <number> [queue] [-l label1,label2]` (řízené zastavení = reload, ale s exit kódem `NICE_SHUTDOWN_EXIT_CODE`, který supervisor nerestartuje). Oba stojí na společném `ConsumersControlCommand`, který drží cílení, validaci vstupu (`number` musí být číslo - jinak by kvůli porovnání int se stringem v PHP 8 vznikla nekonečná smyčka) i trim labelů; potomek dodá jen typ zprávy.
-- `background-queue:clear-finished [days]`, `background-queue:update-schema`.
+- `background-queue:clear-finished [days]`.
 
 ### Hromadný insert
 

@@ -22,6 +22,7 @@ use ADT\BackgroundQueue\BackgroundQueue;
 use ADT\BackgroundQueue\Broker\PhpAmqpLib\Consumer;
 use ADT\BackgroundQueue\Broker\PhpAmqpLib\Manager;
 use Doctrine\DBAL\DriverManager;
+use Tests\Support\Helper\DbalRecorder;
 
 $queue = $argv[1];
 $label = ($argv[2] ?? '') !== '' ? $argv[2] : null;
@@ -39,7 +40,13 @@ $manager = new Manager(
 
 $dsn = 'mysql://' . $_ENV['PROJECT_DB_USER'] . ':' . $_ENV['PROJECT_DB_PASSWORD'] . '@' . $_ENV['PROJECT_DB_HOST'] . ':' . $_ENV['PROJECT_DB_PORT'] . '/' . $_ENV['PROJECT_DB_DBNAME'];
 
+DbalRecorder::$file = $_ENV['PROJECT_TMP_FOLDER'] . '/amqp-worker-processed';
+
 $backgroundQueue = new BackgroundQueue([
+	'callbacks' => [
+		'recordSlowly' => [new DbalRecorder(), 'recordSlowly'],
+	],
+	'tableName' => 'consumer_worker_test',
 	'queue' => $queue,
 	'priorities' => [10],
 	'connection' => DriverManager::getConnection(BackgroundQueue::parseDsn($dsn)),
@@ -53,3 +60,4 @@ $consumer = new Consumer($manager, $backgroundQueue);
 
 // Nekonečná consume smyčka; řídicí zpráva ji ukončí přes die() / exit(NICE_SHUTDOWN_EXIT_CODE).
 $consumer->consume($queue, [10], $label);
+$backgroundQueue->getStopSignal()->exitIfRequested();

@@ -31,6 +31,8 @@ readonly class Consumer implements \ADT\BackgroundQueue\Broker\Consumer
 	 */
 	public function consume(string $queue, array $priorities, ?string $consumerLabel = null): void
 	{
+		$this->backgroundQueue->getStopSignal()->listen();
+
 		// TODO Do budoucna cheme podporovat libovolné priority a ne pouze jejich výčet.
 		//      Zde si musíme vytáhnout seznam existujících front. To lze přes HTTP API pomocí CURL.
 
@@ -74,6 +76,9 @@ readonly class Consumer implements \ADT\BackgroundQueue\Broker\Consumer
 
 		foreach ($queuesWithPriorities as $queue) {
 			$this->manager->getChannel()->basic_consume($queue, $queue, false, false, false, false, function(AMQPMessage $msg) use ($queuesWithPriorities, $leader, &$processed) {
+				// Do potvrzení se zpráva po ukončení procesu vrátí do fronty, po něm už je job náš
+				$this->backgroundQueue->getStopSignal()->busy();
+
 				// Odpojím se od všech nabindovaných front
 				foreach ($queuesWithPriorities as $queuesWithPriority) {
 					$msg->getChannel()->basic_cancel($queuesWithPriority);
@@ -102,12 +107,12 @@ readonly class Consumer implements \ADT\BackgroundQueue\Broker\Consumer
 		$channel = $this->manager->getChannel();
 		while ($channel->is_consuming()) {
 			if (!$leader->isEnabled()) {
-				$channel->wait();
+				$this->backgroundQueue->getStopSignal()->idle(fn() => $channel->wait());
 				continue;
 			}
 
 			try {
-				$channel->wait(null, false, self::LEADER_POLL_INTERVAL);
+				$this->backgroundQueue->getStopSignal()->idle(fn() => $channel->wait(null, false, self::LEADER_POLL_INTERVAL));
 			} catch (AMQPTimeoutException) {
 				if (!$leader->isLeader()) {
 					$this->backgroundQueue->getLogger()->info('BackgroundQueue consumer: node is no longer the leader, releasing job queues.');
@@ -161,7 +166,8 @@ readonly class Consumer implements \ADT\BackgroundQueue\Broker\Consumer
 				$channel = $subscribe();
 			}
 			try {
-				$channel->wait(null, false, self::LEADER_POLL_INTERVAL);
+				// zpráva řídicí fronty proces stejně ukončí, busy() callback nepotřebuje
+				$this->backgroundQueue->getStopSignal()->idle(fn() => $channel->wait(null, false, self::LEADER_POLL_INTERVAL));
 			} catch (AMQPTimeoutException) {
 			}
 		}

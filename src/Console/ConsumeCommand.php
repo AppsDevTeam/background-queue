@@ -55,6 +55,7 @@ class ConsumeCommand extends \Symfony\Component\Console\Command\Command
 		for ($i = 0; $i < (int)$jobs; $i++) {
 			$this->backgroundQueue->dieIfNecessary();
 			$this->consumer->consume($this->backgroundQueue->getQueue($input->getArgument('queue')), $priorities, $label);
+			$this->backgroundQueue->getStopSignal()->exitIfRequested();
 		}
 
 		return self::SUCCESS;

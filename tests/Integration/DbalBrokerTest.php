@@ -202,6 +202,46 @@ class DbalBrokerTest extends Unit
 	}
 
 	/**
+	 * SIGTERM (supervisor, `docker stop`) během čekání ukončí konzumera hned, stejným exit kódem jako SHUTDOWN.
+	 *
+	 * @dataProvider driverProvider
+	 */
+	public function testIdleConsumerExitsOnSigterm(string $driver)
+	{
+		$this->setUpQueue($driver);
+		$worker = $this->startWorker($driver);
+		sleep(2);
+		$this->tester->assertTrue($this->isRunning($worker));
+
+		proc_terminate($worker, SIGTERM);
+		$this->tester->assertSame(Producer::NICE_SHUTDOWN_EXIT_CODE, $this->waitForExit($worker));
+	}
+
+	/**
+	 * SIGTERM během jobu: rozdělaný job dojede a zapíše výsledek, další v řadě zůstane jinému konzumerovi.
+	 *
+	 * @dataProvider driverProvider
+	 */
+	public function testSigtermLetsRunningJobFinish(string $driver)
+	{
+		[$bq, $manager] = $this->setUpQueue($driver);
+		$running = $this->publish($bq, $manager, 'recordSlowly', ['job']);
+		$next = $this->publish($bq, $manager, 'record', ['next']);
+
+		$worker = $this->startWorker($driver);
+		$start = time();
+		while (!is_file($this->processedFile()) && time() - $start < self::WORKER_TIMEOUT) {
+			usleep(50000);
+		}
+		proc_terminate($worker, SIGTERM);
+
+		$this->tester->assertSame(Producer::NICE_SHUTDOWN_EXIT_CODE, $this->waitForExit($worker));
+		$this->tester->assertSame("job start\njob end\n", file_get_contents($this->processedFile()));
+		$this->tester->assertSame(BackgroundJob::STATE_FINISHED, $this->state($manager, $running));
+		$this->tester->assertSame(BackgroundJob::STATE_READY, $this->state($manager, $next));
+	}
+
+	/**
 	 * Konzumer s labelem čte jen své zprávy: na sdílenou nereaguje (ta zůstane ležet), na svou ano.
 	 *
 	 * @dataProvider driverProvider
@@ -410,6 +450,7 @@ class DbalBrokerTest extends Unit
 		$bq = new BackgroundQueue([
 			'callbacks' => [
 				'record' => [new DbalRecorder(), 'record'],
+				'recordSlowly' => [new DbalRecorder(), 'recordSlowly'],
 				'fail' => [new DbalRecorder(), 'fail'],
 				'failOnce' => [new DbalRecorder(), 'failOnce'],
 				'recordObjectFailOnce' => [new DbalRecorder(), 'recordObjectFailOnce'],

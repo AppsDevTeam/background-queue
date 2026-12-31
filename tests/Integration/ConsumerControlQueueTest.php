@@ -2,9 +2,14 @@
 
 namespace Tests\Integration;
 
+use ADT\BackgroundQueue\BackgroundQueue;
 use ADT\BackgroundQueue\Broker\PhpAmqpLib\Manager;
 use ADT\BackgroundQueue\Broker\PhpAmqpLib\Producer;
+use ADT\BackgroundQueue\Entity\BackgroundJob;
 use Codeception\Test\Unit;
+use Doctrine\DBAL\DriverManager;
+use Tests\Support\Helper\DbalRecorder;
+use Tests\Support\Helper\QueueTable;
 use Tests\Support\IntegrationTester;
 
 /**
@@ -37,6 +42,69 @@ class ConsumerControlQueueTest extends Unit
 
 		$this->tester->assertSame(Producer::NICE_SHUTDOWN_EXIT_CODE, $exitCode);
 
+		$manager->closeConnection();
+	}
+
+	/**
+	 * SIGTERM (supervisor, `docker stop`) během čekání ukončí konzumera hned, stejným exit kódem jako SHUTDOWN.
+	 */
+	public function testIdleConsumerExitsOnSigterm()
+	{
+		$queue = 'controltest-sigterm';
+		$manager = $this->getManager();
+		$this->prepareQueues($manager, $queue, 'worker');
+
+		$worker = $this->startWorker($queue);
+		$this->waitUntilConsuming($manager, $queue . '_10');
+		proc_terminate($worker['process'], SIGTERM);
+
+		$this->tester->assertSame(Producer::NICE_SHUTDOWN_EXIT_CODE, $this->waitForExit($worker));
+		$manager->closeConnection();
+	}
+
+	/**
+	 * SIGTERM během jobu: rozdělaný job dojede a zapíše výsledek, zpráva dalšího zůstane ve frontě.
+	 */
+	public function testSigtermLetsRunningJobFinish()
+	{
+		$queue = 'controltest-sigterm-job';
+		$file = $_ENV['PROJECT_TMP_FOLDER'] . '/amqp-worker-processed';
+		@unlink($file);
+		$manager = $this->getManager();
+		$this->prepareQueues($manager, $queue, 'worker');
+
+		$dsn = 'mysql://' . $_ENV['PROJECT_DB_USER'] . ':' . $_ENV['PROJECT_DB_PASSWORD'] . '@' . $_ENV['PROJECT_DB_HOST'] . ':' . $_ENV['PROJECT_DB_PORT'] . '/' . $_ENV['PROJECT_DB_DBNAME'];
+		$connection = DriverManager::getConnection(BackgroundQueue::parseDsn($dsn));
+		$bq = new BackgroundQueue([
+			'callbacks' => ['recordSlowly' => [new DbalRecorder(), 'recordSlowly']],
+			'queue' => $queue,
+			'priorities' => [10],
+			'connection' => $connection,
+			'tableName' => 'consumer_worker_test',
+			'logger' => null,
+			'producer' => new Producer($manager),
+		]);
+		QueueTable::create($connection, $bq);
+		$connection->executeStatement('DELETE FROM consumer_worker_test');
+		$bq->publish('recordSlowly', ['job']);
+		$bq->publish('recordSlowly', ['next']);
+
+		$worker = $this->startWorker($queue);
+		$start = time();
+		while (!is_file($file) && time() - $start < self::WORKER_TIMEOUT) {
+			usleep(50000);
+		}
+		proc_terminate($worker['process'], SIGTERM);
+
+		$this->tester->assertSame(Producer::NICE_SHUTDOWN_EXIT_CODE, $this->waitForExit($worker));
+		$this->tester->assertSame("job start\njob end\n", file_get_contents($file));
+		$this->tester->assertSame(
+			[BackgroundJob::STATE_FINISHED, BackgroundJob::STATE_READY],
+			array_map('intval', $connection->fetchFirstColumn('SELECT state FROM consumer_worker_test ORDER BY id')),
+		);
+		$this->tester->assertSame(1, $this->getMessageCount($manager, $queue . '_10'));
+
+		unlink($file);
 		$manager->closeConnection();
 	}
 

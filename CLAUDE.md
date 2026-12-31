@@ -111,6 +111,8 @@ Název řídicí fronty sestavuje `Manager::getControlQueue($queue, ?$label)`, s
 
 Vedle `DIE` existuje druhá řídicí zpráva `SHUTDOWN` (`publishShutdown()`, posílá ji `shutdown-consumers` se stejným cílením přes label). Liší se jen exit kódem po dojetí rozdělaného jobu: `DIE` ukončí konzumera přes `die()` (exit 0, supervisor ho typicky restartuje), `SHUTDOWN` přes `exit(Producer::NICE_SHUTDOWN_EXIT_CODE)` (= 100). Ten kód patří do supervisor `exitcodes` při `autorestart=unexpected`, takže konzumer už znovu nenaběhne - "nice shutdown" pro řízené zastavení (např. před restartem serveru). Řídicí fronty jsou durable, takže zpráva navíc v nich zůstane ležet a sebere ji až příští konzumer po startu - u unikátních labelů se proto posílá `NUMBER = 1`. Detaily a vzor konfigurace supervisoru viz README sekce 6.
 
+Totéž co `SHUTDOWN` spustí i SIGTERM (`StopSignal`, instanci drží `BackgroundQueue::getStopSignal()`). Obsluhu zapíná až konzumer (`listen()`), aby ji neměla vlastní implementace `Consumer`, která na příznak nereaguje. Proces smí handler ukončit rovnou jen během `idle()`, kdy konzumer nemá převzatý job; callback AMQP proto před `ack` volá `busy()`. Jindy se jen nastaví příznak a skončí se na `exitIfRequested()` po dojetí jobu.
+
 ### Broker nad databází (src/Broker/Dbal/)
 
 Druhá hotová implementace `Producer`/`Consumer`, bez RabbitMQ. Budíček = sloupec `processed_by_broker`:

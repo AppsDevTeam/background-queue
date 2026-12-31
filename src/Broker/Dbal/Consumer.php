@@ -40,10 +40,15 @@ readonly class Consumer implements \ADT\BackgroundQueue\Broker\Consumer
 			Manager::validateLabel($consumerLabel);
 		}
 
+		$stopSignal = $this->backgroundQueue->getStopSignal();
+		$stopSignal->listen();
+
 		$leader = $this->backgroundQueue->getLeader();
 		$loggedWaiting = false;
 
 		while (true) {
+			$stopSignal->exitIfRequested();
+
 			try {
 				// Řídicí zpráva má přednost a funguje na každém uzlu (deploy restartuje konzumery všude).
 				$command = $this->manager->takeControlCommand($queue, $consumerLabel);
@@ -57,7 +62,7 @@ readonly class Consumer implements \ADT\BackgroundQueue\Broker\Consumer
 						$this->backgroundQueue->getLogger()->info('BackgroundQueue consumer: node is not the leader (' . $leader->getFile() . '), waiting for leadership.');
 						$loggedWaiting = true;
 					}
-					$this->manager->waitForWakeup(self::LEADER_POLL_INTERVAL * 1000);
+					$stopSignal->idle(fn() => $this->manager->waitForWakeup(self::LEADER_POLL_INTERVAL * 1000));
 					continue;
 				}
 				if ($loggedWaiting) {
@@ -69,9 +74,9 @@ readonly class Consumer implements \ADT\BackgroundQueue\Broker\Consumer
 				if (is_null($id)) {
 					// Nic nečeká: na PostgreSQL probudí NOTIFY, jinak polling. Leader se mezitím kontroluje
 					// při každém průchodu, takže na ne-leaderovi se smyčka vrátí k čekání na leaderství.
-					$this->manager->waitForWakeup($leader->isEnabled()
+					$stopSignal->idle(fn() => $this->manager->waitForWakeup($leader->isEnabled()
 						? min($this->manager->getPollInterval(), self::LEADER_POLL_INTERVAL * 1000)
-						: $this->manager->getPollInterval());
+						: $this->manager->getPollInterval()));
 					continue;
 				}
 			} catch (ConnectionException | PDOException $e) {

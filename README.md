@@ -524,6 +524,12 @@ Sémantika `autorestart=unexpected` (mimochodem výchozí hodnota): supervisor r
 
 Výchozí `exitcodes` je `0`, proto je nutné ho přepsat na `100` - jinak by byl naopak restartován běžný konec a nice shutdown by se choval jako pád. Pozor také, že `autorestart` se uplatní až pro proces, který úspěšně naběhl (stav `RUNNING`); rozběh řídí `startsecs`/`startretries`.
 
+**Zastavení signálem:** totéž udělá konzumer po SIGTERM, kterým ho zastavuje supervisor i `docker stop`. Čekající konzumer skončí hned, pracující dokončí rozdělaný job, další si nevezme a skončí exit kódem `100`. Na rozdíl od `shutdown-consumers` se signál týká jen konzumerů, kterým byl poslán, takže se hodí pro výměnu kontejneru, kdy vedle starých konzumerů už běží noví.
+
+- Potřebuje `ext-pcntl`. Když v image chybí (instalace s `--ignore-platform-req`), chová se konzumer jako dřív: signál ho ukončí uprostřed jobu.
+- Na dokončení jobu má konzumer jen čas, který mu dá supervisor (`stopwaitsecs`, výchozí 10 s) a Docker (`stop_grace_period`, výchozí 10 s). Docker má mít o něco víc než supervisor. Delší job se zabije a po `stalledJobTimeout` spustí znovu (viz 2.4).
+- `sleep()`, `usleep()` a podobné čekání v callbacku signál zkrátí.
+
 #### 6.3 Konzumeři jen na leaderovi clusteru (`leaderFile`)
 
 Běží-li aplikace na více uzlech, ale do databáze smí zapisovat jen jeden (typicky Galera cluster: zámek `GET_LOCK` za `serialGroup` platí jen na uzlu, kde byl vzat, a souběžné zápisy ze dvou uzlů končí certifikačními konflikty), nesmí konzumeři na ostatních uzlech joby brát. Kdo je leader, rozhoduje infrastruktura (např. keepalived podle toho, který uzel drží floating IP) a zapisuje to do souboru; knihovna ho jen čte:

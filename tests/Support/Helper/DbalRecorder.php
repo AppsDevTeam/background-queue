@@ -24,6 +24,19 @@ class DbalRecorder
 		}
 	}
 
+	/**
+	 * Job rozdělaný tak dlouho, aby ho test stihl zastihnout signálem.
+	 */
+	public function recordSlowly(string $mark): void
+	{
+		$this->record("$mark start");
+		$end = microtime(true) + 2;
+		while (microtime(true) < $end) {
+			usleep(50000);
+		}
+		$this->record("$mark end");
+	}
+
 	public function fail(): void
 	{
 		throw new TemporaryErrorException('try again');

@@ -12,7 +12,7 @@
  *
  * Callback `record` zapíše parametr do souboru $_ENV['PROJECT_TMP_FOLDER'] . '/dbal-worker-processed',
  * aby test viděl, že job opravdu doběhl v tomto procesu. Konzumer končí po jednom jobu (jako
- * `consume --jobs 1`) s exit kódem 0, nebo na řídicí zprávu (DIE = 0, SHUTDOWN = 100).
+ * `consume --jobs 1`) s exit kódem 0, nebo na řídicí zprávu (DIE = 0, SHUTDOWN = 100) či SIGTERM (100).
  */
 
 require dirname(__DIR__, 3) . '/vendor/autoload.php';
@@ -40,6 +40,7 @@ $manager = new Manager($connection, 'dbal_broker_test', ['pollInterval' => 200])
 $backgroundQueue = new BackgroundQueue([
 	'callbacks' => [
 		'record' => [new DbalRecorder(), 'record'],
+		'recordSlowly' => [new DbalRecorder(), 'recordSlowly'],
 	],
 	'queue' => $queue,
 	'priorities' => [10],
@@ -53,3 +54,4 @@ $backgroundQueue = new BackgroundQueue([
 ]);
 
 (new Consumer($manager, $backgroundQueue))->consume($queue, [10], $label);
+$backgroundQueue->getStopSignal()->exitIfRequested();

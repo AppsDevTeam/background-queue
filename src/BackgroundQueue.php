@@ -103,6 +103,7 @@ class BackgroundQueue
 	private array $entitiesToPublish = [];
 	private array $bulkDatabaseEntities = [];
 	private bool $shouldDie = false;
+	private ?StopSignal $stopSignal = null;
 
 	// Job, který právě běží v tomto procesu. Drží ho heartbeat(), aby callback nemusel dostávat
 	// žádný kontext - stačí mu zavolat $backgroundQueue->heartbeat().
@@ -802,6 +803,11 @@ class BackgroundQueue
 	public function getLeader(): Leader
 	{
 		return new Leader($this->config['leaderFile'], (int) $this->config['leaderStartDelay']);
+	}
+
+	public function getStopSignal(): StopSignal
+	{
+		return $this->stopSignal ??= new StopSignal();
 	}
 
 	public function startBulk(): void

@@ -395,6 +395,43 @@ class DbalBrokerTest extends Unit
 	}
 
 	/**
+	 * Report zaseknutých jobů (background-queue:monitor) musí vyjít na obou DB stejně - PostgreSQL převádí
+	 * aliasy bez uvozovek na malá písmena, takže počty čtené přes camelCase klíč tam byly vždy 0.
+	 *
+	 * @dataProvider driverProvider
+	 */
+	public function testReportStuckJobs(string $driver)
+	{
+		[$bq, $manager] = $this->setUpQueue($driver);
+		$twoDaysAgo = (new \DateTimeImmutable('-2 days'))->format('Y-m-d H:i:s');
+		$states = [
+			BackgroundJob::STATE_TEMPORARILY_FAILED,
+			BackgroundJob::STATE_PERMANENTLY_FAILED,
+			BackgroundJob::STATE_PROCESSING,
+			BackgroundJob::STATE_READY,
+			BackgroundJob::STATE_WAITING,
+		];
+
+		foreach ($bq->reportStuckJobs() as $row) {
+			$this->tester->assertSame(['count' => 0, 'oldestSince' => null], $row);
+		}
+
+		foreach ($states as $state) {
+			$id = $this->publish($bq, $manager, 'record', ['stuck']);
+			$manager->getConnection()->executeStatement(
+				'UPDATE ' . self::TABLE . ' SET state = ?, created_at = ?, last_attempt_at = ? WHERE id = ?',
+				[$state, $twoDaysAgo, $state === BackgroundJob::STATE_PROCESSING ? $twoDaysAgo : null, $id],
+			);
+		}
+
+		$report = $bq->reportStuckJobs();
+		foreach ($states as $state) {
+			$this->tester->assertSame(1, $report[$state]['count'], 'Počet jobů ve stavu ' . $state);
+			$this->tester->assertSame($twoDaysAgo, $report[$state]['oldestSince'], 'Stáří jobů ve stavu ' . $state);
+		}
+	}
+
+	/**
 	 * Čekání na NOTIFY bez deprecation: PDO::pgsqlGetNotify() je od PHP 8.5 deprecated a konzumer by ji
 	 * zapisoval do logu při každém čekání. Notifikace z jiného spojení probudí hned, drainNotifications()
 	 * nahromaděné notifikace zahodí.

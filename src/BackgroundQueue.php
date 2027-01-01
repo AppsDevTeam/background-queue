@@ -1047,7 +1047,7 @@ class BackgroundQueue
 		$states = [BackgroundJob::STATE_TEMPORARILY_FAILED, BackgroundJob::STATE_PERMANENTLY_FAILED];
 
 		$qb = $this->createQueryBuilder()
-			->select('state, COUNT(*) AS jobCount, MIN(created_at) AS oldestSince')
+			->select('state, COUNT(*) AS job_count, MIN(created_at) AS oldest_since')
 			->andWhere('state IN (:states)')
 			->setParameter('states', $states)
 			->groupBy('state');
@@ -1058,8 +1058,8 @@ class BackgroundQueue
 		}
 		foreach ($this->fetchAll($qb, null, false) as $_row) {
 			$report[(int) $_row['state']] = [
-				'count' => (int) $_row['jobCount'],
-				'oldestSince' => $_row['oldestSince'],
+				'count' => (int) $_row['job_count'],
+				'oldestSince' => $_row['oldest_since'],
 			];
 		}
 
@@ -1067,15 +1067,15 @@ class BackgroundQueue
 		// ten hung callbacku posouvá heartbeat, což je přesně důvod, proč na něj reaper nedosáhne.
 		$runningSince = (new DateTimeImmutable())->modify('-' . self::LONG_PROCESSING_REPORT_THRESHOLD . ' seconds');
 		$qb = $this->createQueryBuilder()
-			->select('COUNT(*) AS jobCount, MIN(last_attempt_at) AS oldestSince')
+			->select('COUNT(*) AS job_count, MIN(last_attempt_at) AS oldest_since')
 			->andWhere('state = :processingState')
 			->setParameter('processingState', BackgroundJob::STATE_PROCESSING)
 			->andWhere('last_attempt_at < :runningSince')
 			->setParameter('runningSince', $runningSince->format('Y-m-d H:i:s'));
 		$row = $this->fetchAll($qb, null, false)[0];
 		$report[BackgroundJob::STATE_PROCESSING] = [
-			'count' => (int) $row['jobCount'],
-			'oldestSince' => $row['jobCount'] ? $row['oldestSince'] : null,
+			'count' => (int) $row['job_count'],
+			'oldestSince' => $row['job_count'] ? $row['oldest_since'] : null,
 		];
 
 		// READY a WAITING se měří od availableFrom - od chvíle, kdy job smí běžet. Od vzniku ne (job
